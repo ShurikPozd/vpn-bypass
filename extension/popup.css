@@ -71,6 +71,17 @@ button { font: inherit; color: inherit; }
 }
 .state { margin-top: 10px; }
 .tip { margin-top: 10px; color: var(--muted); font-size: 14px; }
+.loading {
+  display: flex; align-items: center; justify-content: center; gap: 10px;
+  margin-top: 12px; color: var(--muted); font-size: 14px;
+}
+.spinner {
+  width: 18px; height: 18px; flex: none; border-radius: 50%;
+  border: 2px solid var(--line); border-top-color: var(--accent-ink);
+  animation: spin .8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } }
 .attr { margin-top: 8px; text-align: center; color: var(--muted); font-size: 12px; }
 .attr a { color: inherit; }
 .err { margin-top: 8px; color: var(--warn); font-size: 14px; }

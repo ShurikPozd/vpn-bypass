@@ -3,6 +3,8 @@
 # через основной шлюз (физический адаптер). Работает от SYSTEM (задача Планировщика),
 # слушает только http://127.0.0.1:47800/.
 param([int]$Port = 47800)
+# время файла запоминаем сразу, до загрузки: правка во время старта тоже вызовет перезапуск
+$selfStamp = (Get-Item $PSCommandPath).LastWriteTimeUtc
 
 $ErrorActionPreference = 'Stop'
 $Root     = $PSScriptRoot
@@ -239,6 +241,7 @@ function Add-Target([string]$target, [string[]]$extraIps, [string]$note) {
         $ips = @($ips | Where-Object { (Test-PublicIp $_) -and ($script:DenyIps -notcontains $_) } | Select-Object -Unique)
         if (-not $ips.Count -and -not $e.ips.Count) {
             if ($isNew) { $script:Entries.Remove($e) }
+            if (Test-OnlyIpv6 $target) { throw "У $target только IPv6-адрес, а обход работает только для IPv4" }
             throw "Не удалось узнать адрес $target"
         }
         $merged = @(@($e.ips) + $ips | Select-Object -Unique)
@@ -284,7 +287,10 @@ function Get-RouteKind([string]$ip) {
 function Test-Site([string]$h) {
     $ips = @(Resolve-Host $h)
     $res = [ordered]@{ host = $h; ok = $false; status = $null; ms = $null; error = $null; routes = @($ips | Select-Object -First 4 | ForEach-Object { Get-RouteKind $_ }) }
-    if (-not $ips.Count) { $res.error = 'Имя не находится в DNS'; return $res }
+    if (-not $ips.Count) {
+        $res.error = if (Test-OnlyIpv6 $h) { 'у сайта только IPv6-адрес' } else { 'имя не находится в DNS' }
+        return $res
+    }
     $sw = [Diagnostics.Stopwatch]::StartNew()
     try {
         $req = [System.Net.HttpWebRequest]::Create("https://$h/")
@@ -302,6 +308,11 @@ function Test-Site([string]$h) {
     $res.ms = [int]$sw.ElapsedMilliseconds
     return $res
 }
+function Test-OnlyIpv6([string]$h) {
+    try {
+        return [bool](Resolve-DnsName -Name $h -Type AAAA -DnsOnly -QuickTimeout -ErrorAction Stop | Where-Object { $_.Type -eq 'AAAA' })
+    } catch { return $false }
+}
 function Get-HostStatus([string]$h, [string]$seenIp) {
     $e = Find-Entry $h
     [string[]]$wanted = @($script:Applied.Keys)
@@ -311,9 +322,11 @@ function Get-HostStatus([string]$h, [string]$seenIp) {
         if (-not [VbNet]::InAny([string]$ip, $wanted)) { $covered = $false; break }
     }
     $ip = if ($seenIp -and (Test-PublicIp $seenIp)) { $seenIp } elseif ($ips.Count) { [string]$ips[0] } else { $null }
-    $route = if ($ip) { Get-RouteKind $ip } else { $null }
+    # "мимо VPN" считаем по своим маршрутам: быстро, без Find-NetRoute (он думает до 0,6 с)
+    $direct = [bool]($ip -and [VbNet]::InAny([string]$ip, $wanted))
+    $only6 = (-not $ips.Count) -and (Test-OnlyIpv6 $h)
     return [ordered]@{ host = $h; listed = [bool]$e; covered = [bool]$covered; denied = (Test-DeniedHost $h); entry = $e; ips = $ips;
-                       ip = $ip; geo = (Get-Geo $ip); direct = [bool]($route -and $route.direct); inSet = (Get-CoveringSet $ip) }
+                       ip = $ip; geo = (Get-Geo $ip); direct = $direct; inSet = (Get-CoveringSet $ip); ipv6only = [bool]$only6 }
 }
 
 # ---------- страны по IP (база DB-IP Lite, CC BY 4.0, https://db-ip.com) ----------
@@ -610,6 +623,93 @@ function Get-CoveringSet([string]$ip) {
     return $null
 }
 
+# ---------- zapret по состоянию VPN ----------
+# VPN включён -> zapret остановлен (он ломает TLS внутри туннеля), YouTube идёт через VPN.
+# VPN выключен -> запускается выбранная стратегия zapret (.bat из zapret-discord-youtube).
+$SettingsFile = Join-Path $Root 'settings.json'
+$WrapperFile  = Join-Path $Root 'zapret-start.cmd'
+$VpnProbes    = @('9.9.9.9', '208.67.222.222', '1.0.0.1')
+
+function Load-Settings {
+    $s = [ordered]@{ zapretAuto = $false; zapretBat = '' }
+    if (Test-Path $SettingsFile) {
+        try {
+            $o = [IO.File]::ReadAllText($SettingsFile, [Text.Encoding]::UTF8) | ConvertFrom-Json
+            if ($null -ne $o.zapretAuto) { $s.zapretAuto = [bool]$o.zapretAuto }
+            if ($o.zapretBat) { $s.zapretBat = [string]$o.zapretBat }
+        } catch { Write-Log "Не прочитал settings.json: $($_.Exception.Message)" }
+    }
+    return $s
+}
+function Save-Settings {
+    [IO.File]::WriteAllText($SettingsFile, (ConvertTo-Json $script:Settings), (New-Object System.Text.UTF8Encoding($false)))
+}
+function Test-ZapretBat([string]$p) {
+    if (-not $p -or $p -notmatch '\.bat$') { return $false }
+    if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { return $false }
+    return (Test-Path -LiteralPath (Join-Path (Split-Path -LiteralPath $p) 'bin\winws.exe') -PathType Leaf)
+}
+function Test-VpnOn {
+    $gw = $script:Gw
+    if (-not $gw) { return $null }
+    [string[]]$applied = @($script:Applied.Keys)
+    foreach ($probe in $VpnProbes) {
+        if ([VbNet]::InAny($probe, $applied)) { continue }
+        try {
+            $r = Find-NetRoute -RemoteIPAddress $probe -ErrorAction Stop | Select-Object -First 1
+            return ($r.InterfaceIndex -ne $gw.IfIndex)
+        } catch { return $null }
+    }
+    return $null
+}
+function Get-ZapretRunning { return [bool](Get-Process -Name winws -ErrorAction SilentlyContinue) }
+function Start-Zapret {
+    $bat = $script:Settings.zapretBat
+    [IO.File]::WriteAllText($WrapperFile, "@echo off`r`nset NO_UPDATE_CHECK=1`r`ncall `"%VB_ZAPRET_BAT%`" < nul`r`n", [Text.Encoding]::ASCII)
+    $env:VB_ZAPRET_BAT = $bat
+    Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\cmd.exe') -ArgumentList @('/c', "`"$WrapperFile`"") `
+        -WorkingDirectory (Split-Path -LiteralPath $bat) -WindowStyle Hidden
+    $script:ZapretStartedAt = Get-Date
+    Write-Log "VPN выключен: запускаю zapret ($(Split-Path -Leaf $bat))"
+}
+$script:VpnState = $null
+$script:VpnSeen = $null
+$script:VpnSeenCount = 0
+$script:ZapretStartedAt = $null
+function Update-ZapretMode([switch]$Now) {
+    $on = Test-VpnOn
+    if ($null -eq $on) { return }
+    if ($on -ne $script:VpnSeen) { $script:VpnSeen = $on; $script:VpnSeenCount = 1 } else { $script:VpnSeenCount++ }
+    # переключаемся, только когда состояние держится две проверки подряд
+    if (-not $Now -and $null -ne $script:VpnState -and $script:VpnSeenCount -lt 2) { return }
+    if ($on -ne $script:VpnState) {
+        $script:VpnState = $on
+        Write-Log $(if ($on) { 'VPN включён' } else { 'VPN выключен' })
+    }
+    if (-not $script:Settings.zapretAuto) { return }
+    if ($on) {
+        $procs = @(Get-Process -Name winws -ErrorAction SilentlyContinue)
+        if ($procs.Count) {
+            $procs | Stop-Process -Force -ErrorAction SilentlyContinue
+            Write-Log 'VPN включён: zapret остановлен'
+        }
+    } elseif (-not (Get-ZapretRunning)) {
+        if (-not (Test-ZapretBat $script:Settings.zapretBat)) { return }
+        # если zapret не поднялся, повторять не чаще раза в минуту
+        if ($script:ZapretStartedAt -and $script:ZapretStartedAt -gt (Get-Date).AddMinutes(-1)) { return }
+        try { Start-Zapret } catch { Write-Log "Не запустил zapret: $($_.Exception.Message)" }
+    }
+}
+function Get-ZapretStatus {
+    return [ordered]@{
+        auto    = [bool]$script:Settings.zapretAuto
+        bat     = [string]$script:Settings.zapretBat
+        name    = if ($script:Settings.zapretBat) { [IO.Path]::GetFileNameWithoutExtension($script:Settings.zapretBat) } else { '' }
+        vpn     = $script:VpnState
+        running = (Get-ZapretRunning)
+    }
+}
+
 # ---------- HTTP ----------
 $Mime = @{ '.html' = 'text/html; charset=utf-8'; '.css' = 'text/css; charset=utf-8'; '.js' = 'text/javascript; charset=utf-8';
            '.svg' = 'image/svg+xml'; '.png' = 'image/png'; '.ico' = 'image/x-icon' }
@@ -651,6 +751,7 @@ function Get-Snapshot {
     foreach ($p in $script:Applied.Keys) { $routes[$p] = $true }
     return [ordered]@{
         gateway = if ($script:Gw) { [ordered]@{ nextHop = $script:Gw.NextHop; alias = $script:Gw.Alias } } else { $null }
+        zapret = (Get-ZapretStatus)
         sets = @($SetDefs.Keys | ForEach-Object { [ordered]@{ id = $_; title = $SetDefs[$_].title; added = [bool](Find-Entry "set:$_") } })
         entries = @($script:Entries | ForEach-Object {
             $e = $_
@@ -684,6 +785,23 @@ function Invoke-Request($ctx) {
                 $h = Get-HostName $req.QueryString['host']
                 if (-not $h) { Send-Json $ctx 400 @{ error = 'Неверный адрес' }; return }
                 Send-Json $ctx 200 (Get-HostStatus $h ([string]$req.QueryString['ip'])); return
+            }
+            '^/api/zapret$' {
+                if ($req.HttpMethod -eq 'POST') {
+                    $body = Read-Body $ctx
+                    if ($body.bat) {
+                        if (-not (Test-ZapretBat ([string]$body.bat))) { throw 'Это не .bat из папки zapret (рядом нет bin\winws.exe)' }
+                        $script:Settings.zapretBat = [string]$body.bat
+                    }
+                    if ($null -ne $body.auto) {
+                        if ($body.auto -and -not (Test-ZapretBat $script:Settings.zapretBat)) { throw 'Сначала укажите .bat zapret' }
+                        $script:Settings.zapretAuto = [bool]$body.auto
+                    }
+                    Save-Settings
+                    Write-Log "zapret: автопереключение=$($script:Settings.zapretAuto), $($script:Settings.zapretBat)"
+                    Update-ZapretMode -Now
+                }
+                Send-Json $ctx 200 (Get-ZapretStatus); return
             }
             '^/api/covered$' {
                 # какие из IP уже идут мимо VPN: ?ips=1.2.3.4,5.6.7.8
@@ -735,12 +853,15 @@ function Invoke-Request($ctx) {
 # ---------- main ----------
 Write-Log "Старт помощника (pid $PID)"
 $script:Entries = Load-Data
+$script:Settings = Load-Settings
 Update-DenyIps
 Sync-Routes
 if (Test-Path $GeoFile) {
     try { $n = [VbGeo]::Load($GeoFile); Write-Log "База стран загружена: $n диапазонов" }
     catch { Write-Log "База стран: $($_.Exception.Message)" }
 }
+
+try { Update-ZapretMode -Now } catch { Write-Log "zapret: $($_.Exception.Message)" }
 
 $listener = New-Object System.Net.HttpListener
 $listener.Prefixes.Add("http://127.0.0.1:$Port/")
@@ -749,7 +870,6 @@ $listener.Start()
 $nextResolve = (Get-Date).AddMinutes(15)
 $nextGeo = Get-Date
 $nextGwCheck = (Get-Date).AddMinutes(1)
-$selfStamp = (Get-Item $PSCommandPath).LastWriteTimeUtc
 $restart = $false
 try {
     while ($listener.IsListening -and -not $restart) {
@@ -767,6 +887,7 @@ try {
                     else { $restart = $true; break }
                 }
             } catch {}
+            try { Update-ZapretMode } catch { Write-Log "zapret: $($_.Exception.Message)" }
             if ($now -ge $nextGwCheck) {
                 $nextGwCheck = $now.AddMinutes(1)
                 try {

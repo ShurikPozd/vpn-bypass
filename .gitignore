@@ -12,3 +12,7 @@ Thumbs.db
 .DS_Store
 .vscode/
 .idea/
+
+# личные настройки zapret
+settings.json
+zapret-start.cmd

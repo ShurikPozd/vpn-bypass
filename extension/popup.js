@@ -6,7 +6,7 @@ let host = null;
 let tabState = null;
 
 function show(id) {
-  for (const s of ['offline', 'nopage', 'site', 'others']) $(s).hidden = s !== id;
+  for (const s of ['loading', 'offline', 'nopage', 'site', 'others']) $(s).hidden = s !== id;
 }
 const NEVER = /(^|\.)(anthropic\.com|claude\.ai|claude\.com)$/;
 // Другие адреса этой страницы, которые идут через VPN.
@@ -49,7 +49,7 @@ async function refresh() {
   const on = status.covered;
   const pill = $('pill');
   pill.className = 'pill ' + (on ? 'on' : 'off');
-  pill.textContent = on ? 'Мимо VPN' : 'Через VPN';
+  pill.textContent = on ? 'Мимо VPN' : (status.ipv6only ? 'Только IPv6' : 'Через VPN');
 
   // IP, к которому подключился браузер, и его страна (база DB-IP в помощнике)
   const where = $('where');
@@ -81,6 +81,7 @@ async function refresh() {
   let note = '';
   if (status.denied) note = 'Этот сайт всегда идёт через VPN';
   else if (!status.listed && status.inSet) note = 'Входит в набор "' + status.inSet + '"';
+  else if (!status.listed && status.ipv6only) note = 'Обход работает только с IPv4-адресами';
   $('setNote').textContent = note;
   $('setNote').hidden = !note;
   t.hidden = !!note;
@@ -207,6 +208,8 @@ $('openList').onclick = () => {
   const forced = Number(new URLSearchParams(location.search).get('tab'));
   [tab] = forced ? [await chrome.tabs.get(forced)] : await chrome.tabs.query({ active: true, currentWindow: true });
   host = tab ? hostOf(tab.url) : null;
+  // сразу показываем, какой сайт проверяем, пока помощник отвечает
+  if (host) $('loadHost').textContent = host;
   const r = await chrome.runtime.sendMessage({ type: 'tab', tabId: tab && tab.id });
   tabState = r && r.state;
   if (!host) { show('nopage'); return; }

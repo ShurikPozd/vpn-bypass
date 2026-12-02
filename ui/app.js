@@ -38,6 +38,13 @@ function render(snap) {
     ? 'Сайты из списка идут мимо VPN через ' + gw.nextHop + ' (' + gw.alias + ')'
     : 'Не найдено обычное подключение к интернету, маршруты не прописаны';
 
+  const z = snap.zapret;
+  $('zapret').hidden = !(z && z.auto);
+  if (z && z.auto) {
+    $('zapret').textContent = (z.vpn ? 'VPN включён: zapret выключен' : 'VPN выключен: zapret ' + (z.running ? 'работает' : 'запускается')) +
+      ' (' + z.name + ', переключается сам)';
+  }
+
   renderSets(snap.sets || []);
 
   const list = $('list');

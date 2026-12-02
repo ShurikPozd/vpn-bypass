@@ -131,6 +131,7 @@ chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({ id: 'bypass-add', title: 'Добавить сайт в обход VPN', contexts: ['page', 'frame', 'action'] });
     chrome.contextMenus.create({ id: 'bypass-open', title: 'Открыть список обхода VPN', contexts: ['action'] });
+    chrome.contextMenus.create({ id: 'bypass-link', title: 'Добавить сайт ссылки в обход VPN', contexts: ['link'] });
   });
 });
 
@@ -158,6 +159,20 @@ async function addTabHost(tab) {
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId === 'bypass-open') {
     chrome.tabs.create({ url: BYPASS_API + '/', index: tab ? tab.index + 1 : undefined });
+    return;
+  }
+  if (info.menuItemId === 'bypass-link') {
+    // сайт из ссылки: страницу не перезагружаем, только отмечаем на значке
+    const h = hostOf(info.linkUrl);
+    try {
+      if (!h) throw new Error('В этой ссылке нет сайта');
+      await bypassApi('/api/add', { host: h });
+      listedAt = 0;
+      if (tab) flash(tab.id, '✓', '#a0f923');
+    } catch (e) {
+      await chrome.storage.session.set({ lastError: e.message });
+      if (tab) flash(tab.id, '×', '#c7362f');
+    }
     return;
   }
   if (info.menuItemId !== 'bypass-add' || !tab) return;

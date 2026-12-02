@@ -6,6 +6,7 @@
 #   bypass.ps1 check <сайт|ссылка>     - открывается ли сайт и через что идёт
 #   bypass.ps1 status <сайт>           - в обходе или нет
 #   bypass.ps1 open                    - открыть страницу со списком
+#   bypass.ps1 zapret [on "<.bat>"|off] - zapret сам выключается при VPN и включается без него
 param(
     [Parameter(Position = 0)][string]$Command = 'list',
     [Parameter(Position = 1)][string]$Target,
@@ -80,7 +81,24 @@ switch ($Command.ToLowerInvariant()) {
         if ($s.covered) { "$($s.host): в обходе VPN" } else { "$($s.host): идёт через VPN" }
     }
     'open'   { Start-Process "$Base/" }
-    default  { throw "Неизвестная команда: $Command. Есть: list, add, remove, check, status, open" }
+    'zapret' {
+        # bypass.ps1 zapret                      - состояние
+        # bypass.ps1 zapret on "<путь к .bat>"   - VPN вкл -> zapret выкл, VPN выкл -> запустить .bat
+        # bypass.ps1 zapret off                  - не трогать zapret
+        $z = switch ($Target) {
+            'on'  {
+                $b = @{ auto = $true }
+                if ($Note) { $b.bat = ($Note -join ' ') }
+                Invoke-Api POST '/api/zapret' $b
+            }
+            'off' { Invoke-Api POST '/api/zapret' @{ auto = $false } }
+            default { Invoke-Api GET '/api/zapret' }
+        }
+        "Автопереключение zapret: $(if ($z.auto) { 'включено' } else { 'выключено' })"
+        if ($z.bat) { "Стратегия: $($z.bat)" }
+        "VPN сейчас: $(if ($z.vpn) { 'включён' } elseif ($z.vpn -eq $false) { 'выключен' } else { 'не понятно' }), zapret: $(if ($z.running) { 'работает' } else { 'не запущен' })"
+    }
+    default  { throw "Неизвестная команда: $Command. Есть: list, add, remove, check, status, open, zapret" }
 }
 } catch {
     Write-Host "Ошибка: $($_.Exception.Message)" -ForegroundColor Red
