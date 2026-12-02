@@ -1,0 +1,14 @@
+# личные данные и рабочие файлы помощника
+bypass.json
+*.log
+*.log.old
+install.log
+# база стран скачивается сама (DB-IP Lite)
+geo/
+*.part
+
+# системное
+Thumbs.db
+.DS_Store
+.vscode/
+.idea/

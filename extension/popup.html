@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>VPN обход</title>
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+<header class="head">
+  <img class="logo" src="icons/icon.svg" alt="">
+  <h1>VPN обход</h1>
+</header>
+
+<section class="block" id="offline" hidden>
+  <div class="msg">Помощник VPN-обхода не запущен.</div>
+  <div class="hint">Запустите install.ps1 из папки программы или задачу "VPN Bypass" в Планировщике.</div>
+</section>
+
+<section class="block" id="nopage" hidden>
+  <div class="msg">На этой странице добавлять нечего.</div>
+</section>
+
+<section class="block" id="site" hidden>
+  <div class="host" id="host"></div>
+  <div class="where" id="where" hidden></div>
+  <div class="state"><span class="pill" id="pill"></span></div>
+  <div class="err" id="mainErr" hidden></div>
+  <div class="tip" id="ruHint" hidden>Сайт в России. Не открывается? Добавьте в обход.</div>
+  <div class="tip" id="setNote" hidden></div>
+  <div class="acts" id="acts">
+    <button class="btn primary" id="toggle" type="button"></button>
+    <button class="btn" id="check" type="button">Проверить</button>
+  </div>
+  <div class="result" id="result" hidden></div>
+</section>
+
+<section class="block" id="others" hidden>
+  <div class="others-head">
+    <div class="sub">Ещё через VPN на этой странице</div>
+    <button class="btn small" id="othersAll" type="button" hidden>Все в обход</button>
+  </div>
+  <div id="otherList" class="others"></div>
+</section>
+
+<footer class="foot">
+  <button class="btn ghost wide" id="openList" type="button">
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg>
+    Открыть весь список
+  </button>
+  <div class="attr"><span id="ver"></span> · Страна по IP: <a href="https://db-ip.com" target="_blank" rel="noopener">DB-IP</a></div>
+</footer>
+<script src="api.js"></script>
+<script src="popup.js"></script>
+</body>
+</html>

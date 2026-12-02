@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VPN обход</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="page">
+  <header class="head">
+    <img class="logo" src="icon.svg" alt="">
+    <div class="grow">
+      <h1>VPN обход</h1>
+      <div class="sub" id="gw">Подключаюсь к помощнику...</div>
+    </div>
+  </header>
+
+  <form class="add" id="addForm" autocomplete="off">
+    <input id="addHost" placeholder="Сайт, ссылка, IP или подсеть" aria-label="Сайт" required>
+    <input id="addNote" placeholder="Заметка (необязательно)" aria-label="Заметка">
+    <button class="btn primary" type="submit">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      Добавить в обход
+    </button>
+  </form>
+
+  <section class="sets" id="sets" hidden>
+    <span class="sets-title">Готовые наборы:</span>
+    <span class="sets-list" id="setList"></span>
+  </section>
+
+  <section class="list" id="list"></section>
+  <div class="empty" id="empty" hidden>Список пуст. Добавьте сайт, который не открывается через VPN.</div>
+  <div class="attr">Страна по IP: <a href="https://db-ip.com" target="_blank" rel="noopener">IP Geolocation by DB-IP</a> (CC BY 4.0)</div>
+</main>
+<div class="toast" id="toast" hidden><span id="toastText"></span><button class="btn small" id="toastUndo" type="button" hidden>Вернуть</button></div>
+<script src="app.js"></script>
+</body>
+</html>

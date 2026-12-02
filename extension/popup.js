@@ -1,0 +1,221 @@
+'use strict';
+
+const $ = (id) => document.getElementById(id);
+let tab = null;
+let host = null;
+let tabState = null;
+
+function show(id) {
+  for (const s of ['offline', 'nopage', 'site', 'others']) $(s).hidden = s !== id;
+}
+const NEVER = /(^|\.)(anthropic\.com|claude\.ai|claude\.com)$/;
+// Другие адреса этой страницы, которые идут через VPN.
+// Если сам сайт уже мимо VPN - все его домены, что остались в VPN (из-за них сайт может
+// "видеть" VPN, как Ozon). Если сайт через VPN - только те, что не загрузились.
+async function otherHosts(mainCovered) {
+  if (!tabState) return [];
+  const all = Object.entries(tabState.hosts)
+    .filter(([name]) => name !== host && !NEVER.test(name))
+    .map(([name, h]) => ({ name, ...h, failing: h.fail > 0 && h.ok === 0 }));
+  const ips = [...new Set(all.flatMap((h) => h.ips))];
+  let cov = {};
+  if (ips.length) {
+    try { cov = await bypassApi('/api/covered?ips=' + encodeURIComponent(ips.join(','))); } catch { cov = {}; }
+  }
+  return all
+    .filter((h) => (h.ips.length ? h.ips.some((ip) => !cov[ip]) : h.failing))
+    .filter((h) => mainCovered || h.failing)
+    .sort((a, b) => (b.failing - a.failing) || ((b.ok + b.fail) - (a.ok + a.fail)))
+    .slice(0, 8);
+}
+function setResult(text, kind) {
+  const r = $('result');
+  r.hidden = !text;
+  r.className = 'result' + (kind ? ' ' + kind : '');
+  r.textContent = text || '';
+}
+
+async function refresh() {
+  let status;
+  const seen = tabState && tabState.hosts[host] && tabState.hosts[host].ips[0];
+  try {
+    status = await bypassApi('/api/status?host=' + encodeURIComponent(host) + (seen ? '&ip=' + encodeURIComponent(seen) : ''));
+  } catch (e) {
+    if (e.offline) { show('offline'); return; }
+    throw e;
+  }
+  show('site');
+  $('host').textContent = host;
+  const on = status.covered;
+  const pill = $('pill');
+  pill.className = 'pill ' + (on ? 'on' : 'off');
+  pill.textContent = on ? 'Мимо VPN' : 'Через VPN';
+
+  // IP, к которому подключился браузер, и его страна (база DB-IP в помощнике)
+  const where = $('where');
+  where.replaceChildren();
+  if (status.ip) {
+    const ip = document.createElement('span');
+    ip.className = 'ip';
+    ip.textContent = status.ip;
+    where.append(ip);
+    if (status.geo) {
+      const country = document.createElement('span');
+      country.className = 'country';
+      const flag = document.createElement('img');
+      flag.className = 'flag';
+      flag.alt = status.geo.code;
+      flag.src = 'flags/' + status.geo.code.toLowerCase() + '.svg';
+      flag.onerror = () => flag.remove();
+      const name = document.createElement('span');
+      name.textContent = status.geo.name;
+      country.append(flag, name);
+      where.append(country);
+    }
+  }
+  where.hidden = !status.ip;
+  $('ruHint').hidden = !(status.geo && status.geo.code === 'RU' && !status.listed && !status.covered && !status.denied);
+
+  const t = $('toggle');
+  // если кнопку нажимать нельзя - вместо неё строка-пояснение, "Проверить" на всю ширину
+  let note = '';
+  if (status.denied) note = 'Этот сайт всегда идёт через VPN';
+  else if (!status.listed && status.inSet) note = 'Входит в набор "' + status.inSet + '"';
+  $('setNote').textContent = note;
+  $('setNote').hidden = !note;
+  t.hidden = !!note;
+  $('acts').classList.toggle('single', !!note);
+  t.disabled = false;
+  if (note) {
+    // кнопка скрыта
+  } else if (status.listed) {
+    t.textContent = 'Убрать из обхода';
+    t.className = 'btn danger';
+  } else {
+    t.textContent = 'Добавить в обход';
+    t.className = 'btn primary';
+  }
+  t.dataset.listed = status.listed ? '1' : '';
+
+  const main = tabState && tabState.hosts[host];
+  $('mainErr').hidden = !(main && main.fail > 0 && main.ok === 0);
+  if (!$('mainErr').hidden) $('mainErr').textContent = 'Страница не загрузилась: ' + main.error;
+
+  renderOthers(status.covered);
+}
+
+async function addOthers(items, btns) {
+  btns.forEach((b) => { b.disabled = true; });
+  const done = [];
+  for (const h of items) {
+    try {
+      await bypassApi('/api/add', { host: h.name, ips: h.ips });
+      await chrome.runtime.sendMessage({ type: 'forget', tabId: tab.id, host: h.name });
+      tabState.hosts[h.name].fail = 0;
+      done.push(h.name);
+    } catch (e) {
+      setResult(h.name + ': ' + e.message, 'bad');
+    }
+  }
+  if (done.length) {
+    setResult('Добавлено: ' + done.join(', ') + '. Обновите страницу.', 'ok');
+    chrome.tabs.reload(tab.id, { bypassCache: true });
+  }
+  renderOthers(lastCovered);
+}
+
+let lastCovered = false;
+async function renderOthers(mainCovered) {
+  lastCovered = !!mainCovered;
+  const list = $('otherList');
+  const items = await otherHosts(lastCovered);
+  list.replaceChildren();
+  $('others').hidden = items.length === 0;
+  const all = $('othersAll');
+  all.hidden = items.length < 2;
+  all.onclick = () => addOthers(items, [all, ...list.querySelectorAll('button')]);
+  for (const h of items) {
+    const row = document.createElement('div');
+    row.className = 'other';
+    const text = document.createElement('div');
+    const name = document.createElement('div');
+    name.className = 'name';
+    name.textContent = h.name;
+    const why = document.createElement('div');
+    why.className = 'why';
+    why.textContent = h.failing ? (h.error || 'ошибка соединения') : 'через VPN';
+    if (!h.failing) why.className = 'why muted';
+    text.append(name, why);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn small';
+    btn.textContent = 'В обход';
+    btn.onclick = () => addOthers([h], [btn]);
+    row.append(text, btn);
+    list.append(row);
+  }
+}
+
+$('toggle').onclick = async () => {
+  const t = $('toggle');
+  t.disabled = true;
+  setResult('');
+  try {
+    if (t.dataset.listed) {
+      await bypassApi('/api/remove', { host });
+      setResult('Убрано из обхода', 'ok');
+    } else {
+      const ips = tabState && tabState.hosts[host] ? tabState.hosts[host].ips : [];
+      const r = await bypassApi('/api/add', { host, ips });
+      setResult('Добавлено: ' + (r.entry.ips || []).join(', '), 'ok');
+    }
+    chrome.tabs.reload(tab.id, { bypassCache: true });
+    await refresh();
+  } catch (e) {
+    setResult(e.message, 'bad');
+  } finally {
+    t.disabled = false;
+  }
+};
+
+$('check').onclick = async () => {
+  const b = $('check');
+  b.disabled = true;
+  setResult('Проверяю...');
+  try {
+    const c = await bypassApi('/api/check?host=' + encodeURIComponent(host));
+    const via = (c.routes || []).some((r) => r.direct) ? 'мимо VPN' : 'через VPN';
+    setResult(c.ok
+      ? 'Отвечает ' + via + ', ' + c.ms + ' мс'
+      : 'Не отвечает ' + via + ' (' + (c.error || 'ошибка') + ')', c.ok ? 'ok' : 'bad');
+  } catch (e) {
+    setResult(e.message, 'bad');
+  } finally {
+    b.disabled = false;
+  }
+};
+
+$('ver').textContent = 'Версия ' + chrome.runtime.getManifest().version;
+
+$('openList').onclick = () => {
+  chrome.tabs.create({ url: BYPASS_API + '/', index: tab ? tab.index + 1 : undefined });
+  window.close();
+};
+
+(async () => {
+  // ?tab=<id> - для проверки попапа, открытого обычной вкладкой
+  const forced = Number(new URLSearchParams(location.search).get('tab'));
+  [tab] = forced ? [await chrome.tabs.get(forced)] : await chrome.tabs.query({ active: true, currentWindow: true });
+  host = tab ? hostOf(tab.url) : null;
+  const r = await chrome.runtime.sendMessage({ type: 'tab', tabId: tab && tab.id });
+  tabState = r && r.state;
+  if (!host) { show('nopage'); return; }
+  try {
+    await refresh();
+    if (r && r.lastError) setResult(r.lastError, 'bad');
+  } catch (e) {
+    show('site');
+    $('host').textContent = host;
+    setResult(e.message, 'bad');
+  }
+})();
