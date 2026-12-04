@@ -146,7 +146,7 @@ async function flash(tabId, text, color) {
 
 async function addTabHost(tab) {
   await ready;
-  const host = hostOf(tab.url);
+  const host = hostOf(tab.pendingUrl) || hostOf(tab.url) || (tabs[tab.id] && tabs[tab.id].main);
   if (!host) throw new Error('На этой странице добавлять нечего');
   const t = tabs[tab.id];
   const ips = t && t.hosts[host] ? t.hosts[host].ips : [];

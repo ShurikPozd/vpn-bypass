@@ -207,11 +207,17 @@ $('openList').onclick = () => {
   // ?tab=<id> - для проверки попапа, открытого обычной вкладкой
   const forced = Number(new URLSearchParams(location.search).get('tab'));
   [tab] = forced ? [await chrome.tabs.get(forced)] : await chrome.tabs.query({ active: true, currentWindow: true });
-  host = tab ? hostOf(tab.url) : null;
+  // пока страница грузится (или висит), адрес лежит в pendingUrl, а url пустой или старый
+  host = tab ? (hostOf(tab.pendingUrl) || hostOf(tab.url)) : null;
   // сразу показываем, какой сайт проверяем, пока помощник отвечает
   if (host) $('loadHost').textContent = host;
   const r = await chrome.runtime.sendMessage({ type: 'tab', tabId: tab && tab.id });
   tabState = r && r.state;
+  // запасной вариант: сайт, на который вкладка переходила (запомнил фон расширения)
+  if (!host && tabState && tabState.main) {
+    host = tabState.main;
+    $('loadHost').textContent = host;
+  }
   if (!host) { show('nopage'); return; }
   try {
     await refresh();

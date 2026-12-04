@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "VPN обход",
-  "version": "1.7.2",
+  "version": "1.7.3",
   "description": "Кнопка: пустить текущий сайт мимо VPN (split-tunneling через локальный помощник VPN-обхода).",
   "permissions": ["tabs", "webRequest", "contextMenus", "storage", "alarms"],
   "host_permissions": ["<all_urls>"],
