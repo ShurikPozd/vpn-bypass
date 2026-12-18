@@ -90,7 +90,7 @@ function render(snap) {
     const pill = el('span', 'pill ' + (e.active ? 'on' : 'off'), e.active ? 'работает' : 'нет маршрута');
 
     const acts = el('div', 'acts');
-    const isName = isSet || !/^\d/.test(e.target);
+    const isName = isSet || !/^\d{1,3}(\.\d{1,3}){3}(\/\d{1,2})?$/.test(e.target);
     const checkHost = isSet ? e.check : e.target;
     const result = el('div', 'result');
     result.hidden = true;
@@ -144,6 +144,40 @@ function render(snap) {
     row.append(name, ips, pill, acts, result);
     list.append(row);
   }
+
+  // сайты, которые убрали из обхода, хотя их адрес был в чужой записи: держатся в VPN
+  for (const x of snap.exclude || []) {
+    const row = el('div', 'row');
+    const name = el('div');
+    name.append(el('div', 'name', x.target), el('div', 'note', 'Всегда через VPN'));
+    const ips = el('div', 'ips');
+    for (const ip of x.ips || []) ips.append(el('span', 'addr', ip));
+    const pill = el('span', 'pill off', 'через VPN');
+    const acts = el('div', 'acts');
+    const del = el('button', 'btn', 'Снять');
+    del.type = 'button';
+    del.onclick = async () => {
+      del.disabled = true;
+      try {
+        render(await api('/api/remove', { host: x.target }));
+        toast('Снято: ' + x.target, async () => {
+          try {
+            render((await api('/api/exclude', { host: x.target, ips: x.ips || [] })).list);
+            toast('Вернул: ' + x.target);
+          } catch (err) {
+            toast(err.message);
+          }
+        });
+      } catch (err) {
+        del.disabled = false;
+        toast(err.message);
+      }
+    };
+    acts.append(del);
+    row.append(name, ips, pill, acts);
+    list.append(row);
+  }
+  if ((snap.exclude || []).length) $('empty').hidden = true;
 }
 
 let lastJson = '';

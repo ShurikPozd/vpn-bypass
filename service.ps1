@@ -10,6 +10,7 @@ $ErrorActionPreference = 'Stop'
 $Root     = $PSScriptRoot
 $DataFile = Join-Path $Root 'bypass.json'
 $LogFile  = Join-Path $Root 'bypass.log'
+$RoutesFile = Join-Path $Root 'routes.json'   # какие маршруты ставил помощник: чтобы после перезапуска убрать лишние
 $UiDir    = Join-Path $Root 'ui'
 $MaxIps   = 64
 
@@ -19,6 +20,9 @@ $DenyProbe = @('api.anthropic.com', 'claude.ai', 'claude.com', 'statsig.anthropi
 
 $mutex = New-Object System.Threading.Mutex($false, "Global\VpnBypassService$Port")
 if (-not $mutex.WaitOne(0)) { exit 0 }
+# Планировщик запускает задачи с пониженным приоритетом: на занятом компьютере загрузка
+# базы стран тянулась до полуминуты, и всё это время помощник не отвечал.
+try { [Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'Normal' } catch {}
 
 function Write-Log([string]$msg) {
     $line = '{0:yyyy-MM-dd HH:mm:ss} {1}' -f (Get-Date), $msg
@@ -83,6 +87,9 @@ function Resolve-Host([string]$h) {
             Where-Object { $_.Type -eq 'A' } | ForEach-Object { $_.IPAddress } | Select-Object -Unique)
     } catch { return @() }
 }
+# Общие адреса Cloudflare: на них сидят тысячи сайтов сразу (chatgpt.com, cdnjs, 24smi...).
+# Если такой адрес попадёт в обход, мимо VPN пойдут и все эти сайты, поэтому по имени сайта их не берём.
+$SharedIps = @('8.6.112.0', '8.47.69.0')
 $script:DenyIps = @()
 function Update-DenyIps {
     $ips = @()
@@ -103,7 +110,7 @@ function Load-Data {
                     target = [string]$e.target
                     note   = [string]$e.note
                     added  = [string]$e.added
-                    ips    = @($e.ips | Where-Object { $_ -is [string] -and (Test-IPv4 $_) })
+                    ips    = @($e.ips | Where-Object { $_ -is [string] -and (Test-IPv4 $_) -and ($SharedIps -notcontains $_) })
                     prefixes = @($e.prefixes | Where-Object { $_ -is [string] -and $_ -match '^\d{1,3}(\.\d{1,3}){3}/\d{1,2}$' })
                     updated  = [string]$e.updated
                 })
@@ -113,8 +120,34 @@ function Load-Data {
     }
     return ,(New-Object System.Collections.ArrayList)
 }
+# Сайты, которые всегда идут через VPN, даже если их адрес попал в обход через другую запись
+# (общий IP с другим сайтом, подсеть или набор).
+function Load-Exclude {
+    $list = New-Object System.Collections.ArrayList
+    if (Test-Path $DataFile) {
+        try {
+            $obj = [IO.File]::ReadAllText($DataFile, [Text.Encoding]::UTF8) | ConvertFrom-Json
+            foreach ($x in @($obj.exclude)) {
+                if (-not $x.target) { continue }
+                [void]$list.Add([ordered]@{
+                    target = [string]$x.target
+                    added  = [string]$x.added
+                    ips    = @($x.ips | Where-Object { $_ -is [string] -and (Test-IPv4 $_) })
+                })
+            }
+        } catch {}
+    }
+    return ,$list
+}
+function Get-ExcludedIps {
+    return @($script:Exclude | ForEach-Object { $_.ips } | Where-Object { $_ } | Select-Object -Unique)
+}
+function Find-Exclude([string]$target) {
+    foreach ($x in $script:Exclude) { if ($x.target -eq $target) { return $x } }
+    return $null
+}
 function Save-Data {
-    $obj = [ordered]@{ entries = @($script:Entries | ForEach-Object { $_ }) }
+    $obj = [ordered]@{ entries = @($script:Entries | ForEach-Object { $_ }); exclude = @($script:Exclude | ForEach-Object { $_ }) }
     $json = ConvertTo-Json $obj -Depth 6
     [IO.File]::WriteAllText($DataFile, $json, (New-Object System.Text.UTF8Encoding($false)))
 }
@@ -132,6 +165,14 @@ function Get-WantedPrefixes {
     $all = @()
     foreach ($e in $script:Entries) { $all += Get-EntryPrefixes $e }
     $all = @($all | Select-Object -Unique)
+    # сайты "всегда через VPN": их адреса вырезаем даже из подсетей и наборов
+    $ex = @(Get-ExcludedIps | ForEach-Object { "$_/32" })
+    if ($ex.Count -and $all.Count) {
+        $hit = @($all | Where-Object { $p = $_; $ex | Where-Object { Test-InPrefix $_.Split('/')[0] $p } })
+        if ($hit.Count) {
+            $all = @(@($all | Where-Object { $hit -notcontains $_ }) + @([VbNet]::Subtract([string[]]$hit, [string[]]$ex)))
+        }
+    }
     # на всякий случай: адреса Claude не трогаем
     return @($all | Where-Object {
         $p = $_
@@ -152,11 +193,36 @@ function Get-Gateway {
     if ($best) {
         return [pscustomobject]@{ NextHop = $best.NextHop; IfIndex = $best.ifIndex; Alias = $best.InterfaceAlias }
     }
+    # Бывает, VPN-клиент убирает основной маршрут адаптера (0.0.0.0/0), оставляя свои маршруты
+    # через роутер (10.0.0.0/8, 192.168.0.0/16, адрес VPN-сервера). Тогда роутер - самый частый
+    # шлюз в маршрутах физического адаптера, лежащий в его же подсети.
+    foreach ($if in $phys) {
+        $addr = Get-NetIPAddress -AddressFamily IPv4 -InterfaceIndex $if -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $addr) { continue }
+        $net = "$($addr.IPAddress)/$($addr.PrefixLength)"
+        $top = Get-NetRoute -AddressFamily IPv4 -InterfaceIndex $if -ErrorAction SilentlyContinue |
+            Where-Object { $_.NextHop -ne '0.0.0.0' -and (Test-InPrefix $_.NextHop $net) } |
+            Group-Object NextHop | Sort-Object Count -Descending | Select-Object -First 1
+        if ($top) {
+            $alias = (Get-NetAdapter -InterfaceIndex $if -ErrorAction SilentlyContinue).Name
+            return [pscustomobject]@{ NextHop = $top.Name; IfIndex = $if; Alias = $alias }
+        }
+    }
     return $null
 }
 
 $script:Applied = @{}   # prefix -> "nexthop|ifIndex"
 $script:Gw = $null
+function Load-Applied {
+    if (-not (Test-Path $RoutesFile)) { return }
+    try {
+        $obj = [IO.File]::ReadAllText($RoutesFile) | ConvertFrom-Json
+        foreach ($p in $obj.PSObject.Properties) { $script:Applied[$p.Name] = [string]$p.Value }
+    } catch {}
+}
+function Save-Applied {
+    try { [IO.File]::WriteAllText($RoutesFile, (ConvertTo-Json $script:Applied -Compress)) } catch {}
+}
 
 function Sync-Routes {
     $gw = Get-Gateway
@@ -164,6 +230,14 @@ function Sync-Routes {
     $script:Gw = $gw
     $key = "$($gw.NextHop)|$($gw.IfIndex)"
     $wanted = Get-WantedPrefixes
+    $before = ($script:Applied.Keys | Sort-Object) -join ','
+    # общие адреса Cloudflare мимо VPN не пускаем никогда, даже если маршрут остался с прошлого раза
+    foreach ($s in $SharedIps) {
+        if ($wanted -notcontains "$s/32" -and -not $script:Applied.ContainsKey("$s/32") -and
+            (Get-NetRoute -AddressFamily IPv4 -DestinationPrefix "$s/32" -ErrorAction SilentlyContinue | Where-Object { $_.NextHop -eq $gw.NextHop })) {
+            $script:Applied["$s/32"] = $key
+        }
+    }
 
     # убрать лишние и те, что висят на старом шлюзе
     foreach ($p in @($script:Applied.Keys)) {
@@ -211,6 +285,7 @@ function Sync-Routes {
         }
         $script:Applied[$p] = $key
     }
+    if ((($script:Applied.Keys | Sort-Object) -join ',') -ne $before) { Save-Applied }
 }
 
 # ---------- operations ----------
@@ -238,7 +313,11 @@ function Add-Target([string]$target, [string[]]$extraIps, [string]$note) {
         if ($target.StartsWith('www.')) { $found += Resolve-Host $target.Substring(4) }
         elseif ($target.Split('.').Count -eq 2) { $found += Resolve-Host "www.$target" }
         $ips = @($found) + @($extraIps | Where-Object { $_ })
-        $ips = @($ips | Where-Object { (Test-PublicIp $_) -and ($script:DenyIps -notcontains $_) } | Select-Object -Unique)
+        $ips = @($ips | Where-Object { (Test-PublicIp $_) -and ($script:DenyIps -notcontains $_) -and ($SharedIps -notcontains $_) } | Select-Object -Unique)
+        if (-not $ips.Count -and -not $e.ips.Count -and @($found | Where-Object { $SharedIps -contains $_ }).Count) {
+            if ($isNew) { $script:Entries.Remove($e) }
+            throw "У $target только общие адреса Cloudflare: с ними мимо VPN пошли бы тысячи чужих сайтов"
+        }
         if (-not $ips.Count -and -not $e.ips.Count) {
             if ($isNew) { $script:Entries.Remove($e) }
             if (Test-OnlyIpv6 $target) { throw "У $target только IPv6-адрес, а обход работает только для IPv4" }
@@ -248,14 +327,46 @@ function Add-Target([string]$target, [string[]]$extraIps, [string]$note) {
         if ($merged.Count -gt $MaxIps) { $merged = $merged[($merged.Count - $MaxIps)..($merged.Count - 1)] }
         $e.ips = $merged
     }
+    # сам сайт был "всегда через VPN" - раз добавляют, это снимается
+    $x = Find-Exclude $target
+    if ($x) { $script:Exclude.Remove($x) }
     Save-Data
     Sync-Routes
     Write-Log "Добавлено: $target ($(@($e.ips) -join ', '))"
     return $e
 }
+# Отправить сайт обратно в VPN, даже если его адрес в обходе из-за другой записи.
+function Add-Exclude([string]$target, [string[]]$extraIps) {
+    if ($target -match '^\d{1,3}(\.\d{1,3}){3}(/\d{1,2})?$') { throw 'Нужно имя сайта' }
+    $ips = @(@(Resolve-Host $target) + @($extraIps | Where-Object { $_ }) | Where-Object { Test-PublicIp $_ } | Select-Object -Unique)
+    if (-not $ips.Count) { throw "Не удалось узнать адрес $target" }
+    $e = Find-Entry $target
+    if ($e) { $script:Entries.Remove($e) }
+    $x = Find-Exclude $target
+    if ($x) { $x.ips = @(@($x.ips) + $ips | Select-Object -Unique) }
+    else {
+        $x = [ordered]@{ target = $target; added = (Get-Date).ToString('yyyy-MM-dd HH:mm'); ips = $ips }
+        [void]$script:Exclude.Add($x)
+    }
+    Save-Data
+    Sync-Routes
+    Write-Log "Всегда через VPN: $target ($($ips -join ', '))"
+    return $x
+}
+function Remove-Exclude([string]$target) {
+    $x = Find-Exclude $target
+    if (-not $x) { throw "Нет в списке: $target" }
+    $script:Exclude.Remove($x)
+    Save-Data
+    Sync-Routes
+    Write-Log "Снято 'всегда через VPN': $target"
+}
 function Remove-Target([string]$target) {
     $e = Find-Entry $target
-    if (-not $e) { throw "Нет в списке: $target" }
+    if (-not $e) {
+        if (Find-Exclude $target) { Remove-Exclude $target; return }
+        throw "Нет в списке: $target"
+    }
     $script:Entries.Remove($e)
     Save-Data
     Sync-Routes
@@ -264,8 +375,8 @@ function Remove-Target([string]$target) {
 function Update-AllHosts {
     $changed = $false
     foreach ($e in $script:Entries) {
-        if ($e.target -match '^\d') { continue }
-        $new = @(Resolve-Host $e.target | Where-Object { (Test-PublicIp $_) -and ($e.ips -notcontains $_) -and ($script:DenyIps -notcontains $_) })
+        if ($e.target -match '^\d{1,3}(\.\d{1,3}){3}(/\d{1,2})?$') { continue }
+        $new = @(Resolve-Host $e.target | Where-Object { (Test-PublicIp $_) -and ($e.ips -notcontains $_) -and ($script:DenyIps -notcontains $_) -and ($SharedIps -notcontains $_) })
         if ($new.Count) {
             $merged = @(@($e.ips) + $new | Select-Object -Unique)
             if ($merged.Count -gt $MaxIps) { $merged = $merged[($merged.Count - $MaxIps)..($merged.Count - 1)] }
@@ -326,6 +437,7 @@ function Get-HostStatus([string]$h, [string]$seenIp) {
     $direct = [bool]($ip -and [VbNet]::InAny([string]$ip, $wanted))
     $only6 = (-not $ips.Count) -and (Test-OnlyIpv6 $h)
     return [ordered]@{ host = $h; listed = [bool]$e; covered = [bool]$covered; denied = (Test-DeniedHost $h); entry = $e; ips = $ips;
+                       excluded = [bool](Find-Exclude $h);
                        ip = $ip; geo = (Get-Geo $ip); direct = $direct; inSet = (Get-CoveringSet $ip); ipv6only = [bool]$only6 }
 }
 
@@ -752,6 +864,7 @@ function Get-Snapshot {
     return [ordered]@{
         gateway = if ($script:Gw) { [ordered]@{ nextHop = $script:Gw.NextHop; alias = $script:Gw.Alias } } else { $null }
         zapret = (Get-ZapretStatus)
+        exclude = @($script:Exclude | ForEach-Object { [ordered]@{ target = $_.target; added = $_.added; ips = @($_.ips) } })
         sets = @($SetDefs.Keys | ForEach-Object { [ordered]@{ id = $_; title = $SetDefs[$_].title; added = [bool](Find-Entry "set:$_") } })
         entries = @($script:Entries | ForEach-Object {
             $e = $_
@@ -763,7 +876,7 @@ function Get-Snapshot {
                                    active = (@($pref | Where-Object { $routes.ContainsKey($_) }).Count -eq $pref.Count -and $pref.Count -gt 0) }
             }
             $geo = [ordered]@{}
-            $base = if ($e.target -match '^\d') { @($e.target.Split('/')[0]) } else { @($e.ips) }
+            $base = if ($e.target -match '^\d{1,3}(\.\d{1,3}){3}(/\d{1,2})?$') { @($e.target.Split('/')[0]) } else { @($e.ips) }
             foreach ($ip in $base) { $g = Get-Geo $ip; if ($g) { $geo[$ip] = $g.code } }
             [ordered]@{ target = $e.target; note = $e.note; added = $e.added; ips = @($e.ips); geo = $geo;
                         active = (@($pref | Where-Object { $routes.ContainsKey($_) }).Count -eq $pref.Count -and $pref.Count -gt 0) }
@@ -814,8 +927,17 @@ function Invoke-Request($ctx) {
             }
             '^/api/check$' {
                 $h = Get-HostName $req.QueryString['host']
-                if (-not $h -or $h -match '^\d') { Send-Json $ctx 400 @{ error = 'Нужно имя сайта' }; return }
+                if (-not $h -or $h -match '^\d{1,3}(\.\d{1,3}){3}(/\d{1,2})?$') { Send-Json $ctx 400 @{ error = 'Нужно имя сайта' }; return }
                 Send-Json $ctx 200 (Test-Site $h); return
+            }
+            '^/api/exclude$' {
+                # сайт всегда через VPN: {host, ips}
+                if ($req.HttpMethod -ne 'POST') { Send-Json $ctx 405 @{ error = 'POST' }; return }
+                $body = Read-Body $ctx
+                $t = Get-HostName ([string]$body.host)
+                if (-not $t) { Send-Json $ctx 400 @{ error = 'Неверный адрес' }; return }
+                $x = Add-Exclude $t @($body.ips | Where-Object { $_ -is [string] -and (Test-IPv4 $_) })
+                Send-Json $ctx 200 ([ordered]@{ exclude = $x; list = (Get-Snapshot) }); return
             }
             '^/api/(add|remove)$' {
                 if ($req.HttpMethod -ne 'POST') { Send-Json $ctx 405 @{ error = 'POST' }; return }
@@ -829,6 +951,8 @@ function Invoke-Request($ctx) {
                 $t = Get-HostName ([string]$body.host)
                 if (-not $t) { Send-Json $ctx 400 @{ error = 'Неверный адрес' }; return }
                 if ($path -eq '/api/remove') { Remove-Target $t; Send-Json $ctx 200 (Get-Snapshot); return }
+                # soft: добавление "заодно" с другим сайтом - то, что держат в VPN, не трогаем
+                if ($body.soft -and ((Find-Exclude $t) -or (Test-DeniedHost $t))) { Send-Json $ctx 200 ([ordered]@{ skipped = $true }); return }
                 $e = Add-Target $t @($body.ips) ([string]$body.note)
                 Send-Json $ctx 200 ([ordered]@{ entry = $e; list = (Get-Snapshot) }); return
             }
@@ -853,11 +977,16 @@ function Invoke-Request($ctx) {
 # ---------- main ----------
 Write-Log "Старт помощника (pid $PID)"
 $script:Entries = Load-Data
+$script:Exclude = Load-Exclude
+Load-Applied
 $script:Settings = Load-Settings
+$sw = [Diagnostics.Stopwatch]::StartNew()
 Update-DenyIps
+$tDeny = $sw.ElapsedMilliseconds
 Sync-Routes
+$tSync = $sw.ElapsedMilliseconds - $tDeny
 if (Test-Path $GeoFile) {
-    try { $n = [VbGeo]::Load($GeoFile); Write-Log "База стран загружена: $n диапазонов" }
+    try { $n = [VbGeo]::Load($GeoFile); Write-Log "База стран загружена: $n диапазонов (запуск: адреса Claude $tDeny мс, маршруты $tSync мс, база $($sw.ElapsedMilliseconds - $tDeny - $tSync) мс)" }
     catch { Write-Log "База стран: $($_.Exception.Message)" }
 }
 

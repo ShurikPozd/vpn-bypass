@@ -83,7 +83,7 @@ async function getListed() {
   try {
     const s = await bypassApi('/api/list');
     listed = (s.entries || [])
-      .filter((e) => !e.kind && /^[a-z]/i.test(e.target))
+      .filter((e) => !e.kind && !/^\d{1,3}(\.\d{1,3}){3}(\/\d{1,2})?$/.test(e.target))
       .map((e) => ({ target: e.target, base: e.target.replace(/^www\./, ''), ips: new Set(e.ips || []) }));
   } catch {
     // помощник не запущен - попробуем позже
@@ -111,8 +111,14 @@ async function learnSubdomain(url, ip) {
   }
 }
 
+// Некоторые CDN не рвут соединение, а отвечают зарубежному IP кодом 403/451 вместо картинки.
+// Для содержимого страницы (не для запросов к API) это тоже "не загрузилось".
+const BLOCK_CODES = new Set([403, 451]);
+const BLOCK_TYPES = new Set(['main_frame', 'sub_frame', 'image', 'media', 'font', 'stylesheet', 'script']);
+
 chrome.webRequest.onResponseStarted.addListener((d) => {
-  ready.then(() => note(d, true));
+  const blocked = BLOCK_CODES.has(d.statusCode) && BLOCK_TYPES.has(d.type);
+  ready.then(() => note(d, !blocked, blocked ? 'HTTP ' + d.statusCode : undefined));
   learnSubdomain(d.url, d.ip);
 }, FILTER);
 
@@ -120,7 +126,50 @@ chrome.webRequest.onErrorOccurred.addListener((d) => {
   learnSubdomain(d.url, d.ip);
   if (!NET_ERRORS.has(d.error)) return;
   ready.then(() => note(d, false, d.error.replace('net::', '')));
+  if (d.type === 'main_frame' && d.tabId >= 0) autoAdd(d.tabId, d.url, d.ip);
 }, FILTER);
+
+// ---------- российский сайт не открылся через VPN - добавляем сам ----------
+// Сайт добавляется, только если: страница не открылась из-за ошибки соединения, шла через VPN,
+// IP в России и вы не убирали сайт из обхода сами. Потом помощник проверяет сайт напрямую:
+// отвечает - вкладка перезагружается, нет - запись убирается и час сайт не трогаем.
+const AUTO_NOTE = 'добавлен сам: не открывался через VPN';
+const autoBusy = new Set();
+async function autoAdd(tabId, url, ip) {
+  const host = hostOf(url);
+  if (!host || NEVER_HOSTS.test(host) || /^\d+\.\d+\.\d+\.\d+$/.test(host) || autoBusy.has(host)) return;
+  autoBusy.add(host);
+  try {
+    const { autoTried = {} } = await chrome.storage.local.get('autoTried');
+    if (Date.now() - (autoTried[host] || 0) < 3600e3) return;
+    autoTried[host] = Date.now();
+    for (const k of Object.keys(autoTried)) if (Date.now() - autoTried[k] > 86400e3) delete autoTried[k];
+    await chrome.storage.local.set({ autoTried });
+
+    const seen = ip && /^\d+\.\d+\.\d+\.\d+$/.test(ip) ? ip : '';
+    const s = await bypassApi('/api/status?host=' + encodeURIComponent(host) + (seen ? '&ip=' + seen : ''));
+    if (s.listed || s.covered || s.excluded || s.denied || s.ipv6only) return;
+    if (!s.geo || s.geo.code !== 'RU') return;
+
+    await ready;
+    const r = await addSiteWithRelated(tabs[tabId], host, seen ? [seen] : [], AUTO_NOTE);
+    listedAt = 0;
+    // перезагружаем сразу, а проверка идёт параллельно: так страница открывается быстрее
+    chrome.tabs.reload(tabId, { bypassCache: true }).catch(() => {});
+    flash(tabId, '✓', '#a0f923');
+    const c = await bypassApi('/api/check?host=' + encodeURIComponent(host));
+    if (!c.ok) {
+      // напрямую тоже не отвечает - дело не в VPN, убираем за собой
+      await bypassApi('/api/remove', { host }).catch(() => {});
+      for (const h of r.extra) await bypassApi('/api/remove', { host: h }).catch(() => {});
+      listedAt = 0;
+    }
+  } catch {
+    // помощник не запущен или сайт не добавить - страница просто остаётся с ошибкой
+  } finally {
+    autoBusy.delete(host);
+  }
+}
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   ready.then(() => { delete tabs[tabId]; save(); });
@@ -150,7 +199,8 @@ async function addTabHost(tab) {
   if (!host) throw new Error('На этой странице добавлять нечего');
   const t = tabs[tab.id];
   const ips = t && t.hosts[host] ? t.hosts[host].ips : [];
-  const r = await bypassApi('/api/add', { host, ips });
+  const r = await addSiteWithRelated(t, host, ips);
+  if (t) for (const h of r.extra) if (t.hosts[h]) t.hosts[h].fail = 0;
   listedAt = 0;
   chrome.tabs.reload(tab.id, { bypassCache: true });
   return r;

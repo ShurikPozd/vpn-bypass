@@ -117,6 +117,8 @@ button { font: inherit; color: inherit; }
 .result { margin-top: 10px; padding: 8px 12px; border-radius: 10px; background: var(--bg-3); font-size: 14px; }
 .result.ok { color: var(--accent-ink); }
 .result.bad { color: var(--warn); }
+.result.with-btn { display: flex; align-items: center; justify-content: space-between; gap: 10px; text-align: left; }
+.result.with-btn .btn { flex: none; color: var(--text); background: var(--bg-2); }
 
 .others { display: grid; gap: 6px; }
 .other {

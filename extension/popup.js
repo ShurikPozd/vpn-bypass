@@ -8,7 +8,7 @@ let tabState = null;
 function show(id) {
   for (const s of ['loading', 'offline', 'nopage', 'site', 'others']) $(s).hidden = s !== id;
 }
-const NEVER = /(^|\.)(anthropic\.com|claude\.ai|claude\.com)$/;
+const NEVER = NEVER_HOSTS;
 // Другие адреса этой страницы, которые идут через VPN.
 // Если сам сайт уже мимо VPN - все его домены, что остались в VPN (из-за них сайт может
 // "видеть" VPN, как Ozon). Если сайт через VPN - только те, что не загрузились.
@@ -28,11 +28,26 @@ async function otherHosts(mainCovered) {
     .sort((a, b) => (b.failing - a.failing) || ((b.ok + b.fail) - (a.ok + a.fail)))
     .slice(0, 8);
 }
-function setResult(text, kind) {
+// reload: рядом с сообщением кнопка "Обновить" - перезагружает вкладку без кэша
+function setResult(text, kind, reload) {
   const r = $('result');
   r.hidden = !text;
-  r.className = 'result' + (kind ? ' ' + kind : '');
-  r.textContent = text || '';
+  r.className = 'result' + (kind ? ' ' + kind : '') + (reload ? ' with-btn' : '');
+  const span = document.createElement('span');
+  span.textContent = text || '';
+  r.replaceChildren(span);
+  if (reload) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'btn small';
+    b.textContent = 'Обновить';
+    b.onclick = () => {
+      chrome.tabs.reload(tab.id, { bypassCache: true });
+      b.disabled = true;
+      span.textContent = 'Страница обновляется';
+    };
+    r.append(b);
+  }
 }
 
 async function refresh() {
@@ -79,24 +94,29 @@ async function refresh() {
   const t = $('toggle');
   // если кнопку нажимать нельзя - вместо неё строка-пояснение, "Проверить" на всю ширину
   let note = '';
-  if (status.denied) note = 'Этот сайт всегда идёт через VPN';
+  let noButton = false;
+  if (status.denied) { note = 'Этот сайт всегда идёт через VPN'; noButton = true; }
+  else if (!status.listed && status.ipv6only) { note = 'Обход работает только с IPv4-адресами'; noButton = true; }
   else if (!status.listed && status.inSet) note = 'Входит в набор "' + status.inSet + '"';
-  else if (!status.listed && status.ipv6only) note = 'Обход работает только с IPv4-адресами';
+  else if (!status.listed && status.covered) note = 'Мимо VPN из-за другой записи в списке (общий адрес)';
   $('setNote').textContent = note;
   $('setNote').hidden = !note;
-  t.hidden = !!note;
-  $('acts').classList.toggle('single', !!note);
+  t.hidden = noButton;
+  $('acts').classList.toggle('single', noButton);
   t.disabled = false;
-  if (note) {
-    // кнопка скрыта
-  } else if (status.listed) {
-    t.textContent = 'Убрать из обхода';
-    t.className = 'btn danger';
-  } else {
+  // remove - убрать свою запись; exclude - сайт мимо VPN из-за чужой записи или набора,
+  // помощник вырежет его адреса и будет держать сайт в VPN
+  let mode = 'add';
+  if (status.listed) mode = 'remove';
+  else if (status.covered) mode = 'exclude';
+  if (mode === 'add') {
     t.textContent = 'Добавить в обход';
     t.className = 'btn primary';
+  } else {
+    t.textContent = 'Убрать из обхода';
+    t.className = 'btn danger';
   }
-  t.dataset.listed = status.listed ? '1' : '';
+  t.dataset.mode = mode;
 
   const main = tabState && tabState.hosts[host];
   $('mainErr').hidden = !(main && main.fail > 0 && main.ok === 0);
@@ -118,10 +138,7 @@ async function addOthers(items, btns) {
       setResult(h.name + ': ' + e.message, 'bad');
     }
   }
-  if (done.length) {
-    setResult('Добавлено: ' + done.join(', ') + '. Обновите страницу.', 'ok');
-    chrome.tabs.reload(tab.id, { bypassCache: true });
-  }
+  if (done.length) setResult('Добавлено: ' + done.join(', ') + '. Обновите страницу.', 'ok', true);
   renderOthers(lastCovered);
 }
 
@@ -162,13 +179,20 @@ $('toggle').onclick = async () => {
   t.disabled = true;
   setResult('');
   try {
-    if (t.dataset.listed) {
+    const ips = tabState && tabState.hosts[host] ? tabState.hosts[host].ips : [];
+    if (t.dataset.mode === 'remove') {
       await bypassApi('/api/remove', { host });
       setResult('Убрано из обхода', 'ok');
+    } else if (t.dataset.mode === 'exclude') {
+      await bypassApi('/api/exclude', { host, ips });
+      setResult('Убрано из обхода: сайт всегда идёт через VPN', 'ok');
     } else {
-      const ips = tabState && tabState.hosts[host] ? tabState.hosts[host].ips : [];
-      const r = await bypassApi('/api/add', { host, ips });
-      setResult('Добавлено: ' + (r.entry.ips || []).join(', '), 'ok');
+      const r = await addSiteWithRelated(tabState, host, ips);
+      for (const h of r.extra) {
+        await chrome.runtime.sendMessage({ type: 'forget', tabId: tab.id, host: h });
+        if (tabState.hosts[h]) tabState.hosts[h].fail = 0;
+      }
+      setResult('Добавлено: ' + [host, ...r.extra].join(', '), 'ok');
     }
     chrome.tabs.reload(tab.id, { bypassCache: true });
     await refresh();

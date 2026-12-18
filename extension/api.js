@@ -29,3 +29,44 @@ function hostOf(url) {
     return null;
   }
 }
+
+// Адреса, которые никогда не пускаем мимо VPN (через них работает Claude).
+const NEVER_HOSTS = /(^|\.)(anthropic\.com|claude\.ai|claude\.com)$/;
+
+// "Сайт" домена: последние две части имени (img.ozon.ru -> ozon.ru).
+function siteOf(h) {
+  return String(h || '').replace(/^www\./, '').split('.').slice(-2).join('.');
+}
+
+// Что добавить в обход вместе с сайтом: адреса его поддоменов (идут в ту же запись)
+// и чужие домены страницы, которые не загрузились (ошибка соединения или 403/451).
+// Домены, которые через VPN грузятся нормально (реклама, счётчики), не трогаем.
+function relatedHosts(state, host) {
+  const sameIps = [];
+  const other = [];
+  if (!state || !state.hosts) return { sameIps, other };
+  for (const [name, h] of Object.entries(state.hosts)) {
+    if (name === host || NEVER_HOSTS.test(name)) continue;
+    const failing = h.fail > 0 && h.ok === 0;
+    if (siteOf(name) === siteOf(host) && h.ips.length) sameIps.push(...h.ips);
+    else if (failing) other.push({ name, ips: h.ips });
+  }
+  return { sameIps: [...new Set(sameIps)], other };
+}
+
+// Добавить сайт и всё, что ему нужно. Возвращает запись сайта и имена добавленных доменов.
+async function addSiteWithRelated(state, host, ips, note) {
+  const rel = relatedHosts(state, host);
+  const r = await bypassApi('/api/add', { host, ips: [...new Set([...(ips || []), ...rel.sameIps])], note });
+  const extra = [];
+  for (const h of rel.other) {
+    try {
+      // soft: домены, которые вы сами держите в VPN, помощник пропустит
+      const x = await bypassApi('/api/add', { host: h.name, ips: h.ips, soft: true });
+      if (!x.skipped) extra.push(h.name);
+    } catch {
+      // этот домен добавить нельзя (только IPv6, общий адрес) - не мешает остальным
+    }
+  }
+  return { entry: r.entry, extra };
+}
