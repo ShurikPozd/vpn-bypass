@@ -14,13 +14,5 @@ Unregister-ScheduledTask -TaskName 'VPN Bypass' -Confirm:$false -ErrorAction Sil
 Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
     Where-Object { $_.CommandLine -like '*vpn-bypass\service.ps1*' } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-$data = Join-Path $Root 'bypass.json'
-if (Test-Path $data) {
-    foreach ($e in @(([IO.File]::ReadAllText($data, [Text.Encoding]::UTF8) | ConvertFrom-Json).entries)) {
-        $prefixes = if ($e.target -match '/') { @($e.target) } elseif ($e.target -match '^\d{1,3}(\.\d{1,3}){3}(/\d{1,2})?$') { @("$($e.target)/32") } else { @($e.ips | ForEach-Object { "$_/32" }) }
-        foreach ($p in $prefixes) {
-            Get-NetRoute -AddressFamily IPv4 -DestinationPrefix $p -ErrorAction SilentlyContinue |
-                Where-Object { $_.RouteMetric -eq 1 } | Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue
-        }
-    }
-}
+# все маршруты помощника, включая наборы, записаны в routes.json
+& (Join-Path $Root 'service.ps1') -Cleanup

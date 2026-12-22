@@ -32,6 +32,69 @@ function el(tag, cls, text) {
   return e;
 }
 
+// кнопка "Проверить": отвечает ли сайт и через что идёт, ответ пишется в строку под записью
+function checkButton(host, result) {
+  const chk = el('button', 'btn', 'Проверить');
+  chk.type = 'button';
+  chk.onclick = async () => {
+    chk.disabled = true;
+    result.hidden = false;
+    result.className = 'result';
+    result.textContent = 'Проверяю...';
+    try {
+      const c = await api('/api/check?host=' + encodeURIComponent(host));
+      const via = (c.routes || []).map((r) => r.ip + (r.direct ? ' мимо VPN' : ' через ' + (r.via || '?'))).join(', ');
+      result.className = 'result ' + (c.ok ? 'ok' : 'bad');
+      result.textContent = (c.ok ? 'Отвечает' + (c.status ? ' (код ' + c.status + ')' : '') : 'Не отвечает: ' + (c.error || '')) +
+        ', ' + c.ms + ' мс' + (via ? '. ' + via : '');
+    } catch (err) {
+      result.className = 'result bad';
+      result.textContent = err.message;
+    } finally {
+      chk.disabled = false;
+    }
+  };
+  return chk;
+}
+
+// сайт "всегда через VPN": его адреса вырезаны из обхода, даже если входят в набор
+function vpnRow(x) {
+  const row = el('div', 'row');
+  const name = el('div');
+  name.append(el('div', 'name', x.target));
+  if (x.note) name.append(el('div', 'note', x.note));
+  const ips = el('div', 'ips');
+  for (const ip of x.ips || []) ips.append(el('span', 'addr', ip));
+  if (!(x.ips || []).length) ips.append(el('span', 'addr kind', x.target.includes('/') ? 'вся подсеть' : 'один адрес'));
+  const pill = el('span', 'pill off', 'через VPN');
+  const acts = el('div', 'acts');
+  const result = el('div', 'result');
+  result.hidden = true;
+  if (!/^\d{1,3}(\.\d{1,3}){3}(\/\d{1,2})?$/.test(x.target)) acts.append(checkButton(x.target, result));
+  const del = el('button', 'btn danger', 'Убрать');
+  del.type = 'button';
+  del.onclick = async () => {
+    del.disabled = true;
+    try {
+      render(await api('/api/remove', { host: x.target }));
+      toast('Убрано: ' + x.target, async () => {
+        try {
+          render((await api('/api/exclude', { host: x.target, ips: x.ips || [], note: x.note || '' })).list);
+          toast('Вернул: ' + x.target);
+        } catch (err) {
+          toast(err.message);
+        }
+      });
+    } catch (err) {
+      del.disabled = false;
+      toast(err.message);
+    }
+  };
+  acts.append(del);
+  row.append(name, ips, pill, acts, result);
+  return row;
+}
+
 function render(snap) {
   const gw = snap.gateway;
   $('gw').textContent = gw
@@ -49,8 +112,17 @@ function render(snap) {
 
   const list = $('list');
   list.replaceChildren();
-  const entries = snap.entries || [];
-  $('empty').hidden = entries.length > 0;
+  // наборы первыми: в них тысячи адресов, а записи сайтов - дополнение к ним
+  const all = snap.entries || [];
+  const entries = [...all.filter((e) => e.kind === 'set'), ...all.filter((e) => e.kind !== 'set')];
+  const viaVpn = snap.exclude || [];
+  $('empty').hidden = entries.length + viaVpn.length > 0;
+
+  if (viaVpn.length) {
+    list.append(el('h2', 'group', 'Всегда через VPN'));
+    for (const x of viaVpn) list.append(vpnRow(x));
+    if (entries.length) list.append(el('h2', 'group', 'Мимо VPN'));
+  }
 
   for (const e of entries) {
     const row = el('div', 'row');
@@ -95,29 +167,7 @@ function render(snap) {
     const result = el('div', 'result');
     result.hidden = true;
 
-    if (isName) {
-      const chk = el('button', 'btn', 'Проверить');
-      chk.type = 'button';
-      chk.onclick = async () => {
-        chk.disabled = true;
-        result.hidden = false;
-        result.className = 'result';
-        result.textContent = 'Проверяю...';
-        try {
-          const c = await api('/api/check?host=' + encodeURIComponent(checkHost));
-          const via = (c.routes || []).map((r) => r.ip + (r.direct ? ' мимо VPN' : ' через ' + (r.via || '?'))).join(', ');
-          result.className = 'result ' + (c.ok ? 'ok' : 'bad');
-          result.textContent = (c.ok ? 'Отвечает' + (c.status ? ' (код ' + c.status + ')' : '') : 'Не отвечает: ' + (c.error || '')) +
-            ', ' + c.ms + ' мс' + (via ? '. ' + via : '');
-        } catch (err) {
-          result.className = 'result bad';
-          result.textContent = err.message;
-        } finally {
-          chk.disabled = false;
-        }
-      };
-      acts.append(chk);
-    }
+    if (isName) acts.append(checkButton(checkHost, result));
 
     const del = el('button', 'btn danger', 'Убрать');
     del.type = 'button';
@@ -145,39 +195,6 @@ function render(snap) {
     list.append(row);
   }
 
-  // сайты, которые убрали из обхода, хотя их адрес был в чужой записи: держатся в VPN
-  for (const x of snap.exclude || []) {
-    const row = el('div', 'row');
-    const name = el('div');
-    name.append(el('div', 'name', x.target), el('div', 'note', 'Всегда через VPN'));
-    const ips = el('div', 'ips');
-    for (const ip of x.ips || []) ips.append(el('span', 'addr', ip));
-    const pill = el('span', 'pill off', 'через VPN');
-    const acts = el('div', 'acts');
-    const del = el('button', 'btn', 'Снять');
-    del.type = 'button';
-    del.onclick = async () => {
-      del.disabled = true;
-      try {
-        render(await api('/api/remove', { host: x.target }));
-        toast('Снято: ' + x.target, async () => {
-          try {
-            render((await api('/api/exclude', { host: x.target, ips: x.ips || [] })).list);
-            toast('Вернул: ' + x.target);
-          } catch (err) {
-            toast(err.message);
-          }
-        });
-      } catch (err) {
-        del.disabled = false;
-        toast(err.message);
-      }
-    };
-    acts.append(del);
-    row.append(name, ips, pill, acts);
-    list.append(row);
-  }
-  if ((snap.exclude || []).length) $('empty').hidden = true;
 }
 
 let lastJson = '';
@@ -197,25 +214,26 @@ $('addForm').addEventListener('submit', async (ev) => {
   ev.preventDefault();
   const host = $('addHost').value.trim();
   if (!host) return;
-  const btn = ev.target.querySelector('button');
-  btn.disabled = true;
+  const toVpn = ev.submitter && ev.submitter.value === 'vpn';
+  const btns = [...ev.target.querySelectorAll('button')];
+  btns.forEach((b) => { b.disabled = true; });
   try {
-    const r = await api('/api/add', { host, note: $('addNote').value.trim() });
+    const r = await api(toVpn ? '/api/exclude' : '/api/add', { host, note: $('addNote').value.trim() });
     render(r.list);
     $('addHost').value = '';
     $('addNote').value = '';
-    toast('Добавлено: ' + r.entry.target);
+    toast(toVpn ? 'Всегда через VPN: ' + r.exclude.target : 'Добавлено: ' + r.entry.target);
   } catch (err) {
     toast(err.message);
   } finally {
-    btn.disabled = false;
+    btns.forEach((b) => { b.disabled = false; });
   }
 });
 
 load();
 setInterval(load, 30000);
 
-// готовые наборы подсетей (YouTube и Google, Telegram)
+// готовые наборы подсетей
 function renderSets(sets) {
   const box = $('sets');
   const list = $('setList');

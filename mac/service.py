@@ -5,8 +5,8 @@
 # (служба launchd), слушает только http://127.0.0.1:47800/ - то же API, что на
 # Windows, поэтому расширение и страница ui/ работают без изменений.
 # Только стандартная библиотека Python 3.9 (python3 из Command Line Tools).
-import bisect, gzip, http.client, http.server, ipaddress, json, os, py_compile, re
-import socket, ssl, subprocess, sys, threading, time, urllib.parse, urllib.request
+import bisect, errno, gzip, http.client, http.server, ipaddress, json, os, re
+import socket, ssl, struct, subprocess, sys, threading, time, urllib.parse, urllib.request
 from array import array
 from datetime import datetime, timedelta
 
@@ -37,6 +37,10 @@ APPLIED = {}          # prefix -> "gw|iface"
 GW = None             # {'nextHop':..., 'iface':...}
 DENY_IPS = []
 VPN_STATE = None
+RU_GEO = []           # подсети России из базы стран (набор set:rugeo)
+APPLIED_IDX = None    # RangeSet по APPLIED: "этот IP уже мимо VPN"
+SET_OK_IDX = None     # то же вместе с "всегда через VPN": набор с вырезанным сайтом всё равно работает
+SET_IDX = {}          # "set:<id>" -> RangeSet
 RE_IP = re.compile(r'^\d{1,3}(\.\d{1,3}){3}$')
 RE_NET = re.compile(r'^\d{1,3}(\.\d{1,3}){3}(/\d{1,2})?$')
 RE_CIDR = re.compile(r'^\d{1,3}(\.\d{1,3}){3}/\d{1,2}$')
@@ -104,6 +108,17 @@ class RangeSet:
         i = bisect.bisect_right(self.starts, v) - 1
         return i >= 0 and v <= self.r[i][1]
 
+    def overlaps(self, s, e):
+        i = bisect.bisect_right(self.starts, e) - 1
+        return i >= 0 and self.r[i][1] >= s
+
+    def covers(self, prefix):
+        x = cidr_range(prefix)
+        if not x:
+            return False
+        i = bisect.bisect_right(self.starts, x[0]) - 1
+        return i >= 0 and x[1] <= self.r[i][1]
+
 
 def merge(ranges):
     res = []
@@ -117,16 +132,22 @@ def merge(ranges):
 
 
 def subtract(include, exclude):
-    inc = merge([x for x in (cidr_range(c) for c in include) if x])
+    return subtract_ranges([x for x in (cidr_range(c) for c in include) if x], exclude)
+
+
+def subtract_ranges(ranges, exclude):
+    inc = merge(ranges)
     exc = merge([x for x in (cidr_range(c) for c in exclude) if x])
     res = []
+    start = 0
     for s, e in inc:
         alive = True
-        for xs, xe in exc:
-            if not alive:
-                break
-            if xe < s or xs > e:
-                continue
+        while start < len(exc) and exc[start][1] < s:
+            start += 1
+        k = start
+        while alive and k < len(exc) and exc[k][0] <= e:
+            xs, xe = exc[k]
+            k += 1
             if xs > s:
                 res.append((s, xs - 1))
             if xe >= e:
@@ -229,7 +250,7 @@ def load_data():
                     'updated': str(e.get('updated') or '')})
             for x in obj.get('exclude') or []:
                 if x.get('target'):
-                    exc.append({'target': str(x['target']), 'added': str(x.get('added') or ''),
+                    exc.append({'target': str(x['target']), 'note': str(x.get('note') or ''), 'added': str(x.get('added') or ''),
                                 'ips': [i for i in (x.get('ips') or []) if is_ipv4(i)]})
         except Exception as ex:
             log('Не прочитал bypass.json: %s' % ex)
@@ -261,8 +282,24 @@ def find_exclude(t):
     return next((x for x in EXCLUDE if x['target'] == t), None)
 
 
+def site_base(h):
+    return h[4:] if h.startswith('www.') else h
+
+
+def find_exclude_site(h):
+    # само имя, вариант с www или сайт выше (m.site.ru -> site.ru), самое точное
+    x = find_exclude(h)
+    if x or RE_NET.match(h):
+        return x
+    fit = [x for x in EXCLUDE if not RE_NET.match(x['target'])
+           and (h == site_base(x['target']) or h.endswith('.' + site_base(x['target'])))]
+    return max(fit, key=lambda x: len(site_base(x['target'])), default=None)
+
+
 def entry_prefixes(e):
     t = e['target']
+    if t == 'set:rugeo':
+        return RU_GEO
     if t.startswith('set:'):
         return list(e.get('prefixes') or [])
     if RE_CIDR.match(t):
@@ -272,17 +309,32 @@ def entry_prefixes(e):
     return [ip + '/32' for ip in e.get('ips') or []]
 
 
+def excluded_prefixes():
+    out = []
+    for x in EXCLUDE:
+        t = x['target']
+        out += [t] if RE_CIDR.match(t) else [t + '/32'] if is_ipv4(t) else [ip + '/32' for ip in x['ips']]
+    return list(dict.fromkeys(out))
+
+
 def wanted_prefixes():
-    allp = []
+    ex, deny = excluded_prefixes(), RangeSet(DENY_IPS)
+    exs = RangeSet(ex)
+    keep, hit = {}, []
     for e in ENTRIES:
-        allp += entry_prefixes(e)
-    allp = list(dict.fromkeys(allp))
-    ex = list(dict.fromkeys(ip for x in EXCLUDE for ip in x['ips']))
-    if ex and allp:
-        hit = [p for p in allp if any(in_prefix(ip, p) for ip in ex)]
-        if hit:
-            allp = [p for p in allp if p not in hit] + subtract(hit, [ip + '/32' for ip in ex])
-    return [p for p in allp if not any(in_prefix(d, p) for d in DENY_IPS)]
+        for p in entry_prefixes(e):
+            r = cidr_range(p)
+            if not r:
+                continue
+            p = '%s/%s' % (int2ip(r[0]), p.partition('/')[2] or '32')
+            if exs.overlaps(*r):
+                hit.append(p)
+            else:
+                keep[p] = 1
+    # сайты "всегда через VPN" вырезаем даже из подсетей и наборов
+    if hit:
+        keep.update(dict.fromkeys(subtract(hit, ex)))
+    return [p for p in keep if not deny.overlaps(*cidr_range(p))]
 
 
 # ---------- routes (macOS) ----------
@@ -343,12 +395,19 @@ def get_gateway():
     return None
 
 
+def update_index():
+    global APPLIED_IDX, SET_OK_IDX
+    APPLIED_IDX = RangeSet(APPLIED)
+    SET_OK_IDX = RangeSet(list(APPLIED) + excluded_prefixes())
+
+
 def load_applied():
     try:
         with open(ROUTES_FILE, encoding='utf-8') as f:
             APPLIED.update({k: str(v) for k, v in json.load(f).items()})
     except Exception:
         pass
+    update_index()
 
 
 def save_applied():
@@ -360,12 +419,58 @@ def save_applied():
         pass
 
 
-def route_cmd(op, prefix, gw=None):
+RTM_ADD, RTM_DELETE = 1, 2
+
+
+def route_msg(op, prefix, gw, seq=1):
+    # сообщение ядру: rt_msghdr (92 байта) + адреса назначения, шлюза и маски (sockaddr_in)
     ip, ln = prefix.split('/')
-    args = ['/sbin/route', '-n', '-q', op] + (['-host', ip] if ln == '32' else ['-net', prefix])
+    ln = int(ln)
+    sa = lambda b: struct.pack('BBH4s8x', 16, socket.AF_INET, 0, b)
+    body, addrs, flags = sa(socket.inet_aton(ip)), 1, 0x1 | 0x800   # UP, STATIC
     if gw:
-        args.append(gw)
-    return run(args)
+        body, addrs, flags = body + sa(socket.inet_aton(gw)), addrs | 2, flags | 0x2   # GATEWAY
+    if ln == 32:
+        flags |= 0x4   # HOST
+    else:
+        body, addrs = body + sa(struct.pack('!I', (0xFFFFFFFF << (32 - ln)) & 0xFFFFFFFF)), addrs | 4
+    head = struct.pack('=HBBHxxiiiiiiI56x', 92 + len(body), 5, op, 0, flags, addrs, 0, seq, 0, 0, 0)
+    return head + body
+
+
+def route_bulk(op, items):
+    """Много маршрутов сразу через сокет PF_ROUTE: запускать /sbin/route тысячи раз - это минуты.
+    items: [(prefix, gateway)]. Возвращает {prefix: ошибка}."""
+    errs = {}
+    if not items:
+        return errs
+    s = socket.socket(17, socket.SOCK_RAW, 0)   # 17 = PF_ROUTE
+    try:
+        s.shutdown(socket.SHUT_RD)   # ответы ядра не читаем, иначе переполнится буфер
+        for i, (p, gw) in enumerate(items):
+            if i and i % 200 == 0:
+                time.sleep(0.01)   # порциями, чтобы не занимать систему рывком
+            for attempt in range(5):
+                try:
+                    s.send(route_msg(op, p, gw, i + 1))
+                except OSError as ex:
+                    if ex.errno == errno.ENOBUFS and attempt < 4:
+                        time.sleep(0.05)
+                        continue
+                    if not (op == RTM_DELETE and ex.errno == errno.ESRCH):   # уже нет - и хорошо
+                        errs[p] = ex.errno
+                break
+    finally:
+        s.close()
+    return errs
+
+
+def log_routes(what, prefixes, tail=''):
+    if len(prefixes) <= 10:
+        for p in prefixes:
+            log('Маршрут %s: %s%s' % (what, p, tail))
+    else:
+        log('Маршрутов %sо: %d%s' % (what, len(prefixes), tail))
 
 
 def sync_routes():
@@ -378,40 +483,52 @@ def sync_routes():
     key = '%s|%s' % (gw['nextHop'], gw['iface'])
     wanted = wanted_prefixes()
     wset = set(wanted)
-    before = sorted(APPLIED)
-    for p in list(APPLIED):
-        if p not in wset or APPLIED[p] != key:
-            nh = APPLIED[p].split('|')[0]
-            route_cmd('delete', p, nh)
+    drop = [(p, v.split('|')[0]) for p, v in APPLIED.items() if p not in wset or v != key]
+    if drop:
+        bad = route_bulk(RTM_DELETE, drop)
+        for p in list(bad)[:10]:
+            log('Не убрал %s : %s' % (p, os.strerror(bad[p])))
+        if len(bad) > 10:
+            log('Не убрано маршрутов: %d' % len(bad))
+        for p, _ in drop:
             del APPLIED[p]
-            log('Маршрут убран: %s' % p)
+        log_routes('убран', [p for p, _ in drop])
     rows = route_table()
     have = {p for p, g, fl, i in rows if g == gw['nextHop']}
     # адреса, к которым система уже подключалась через туннель, держат свои копии маршрута
     # (флаг W) - они точнее подсети, поэтому их убираем, иначе трафик так и идёт в VPN
     rs = RangeSet(wanted)
-    for p, g, fl, i in rows:
-        if 'W' in fl and is_tunnel(i) and p.endswith('/32') and rs.has(p[:-3]):
-            route_cmd('delete', p)
-    for p in wanted:
-        if p not in have:
-            code, out = route_cmd('add', p, gw['nextHop'])
-            if code != 0 and 'exists' in out:
-                route_cmd('delete', p)
-                code, out = route_cmd('add', p, gw['nextHop'])
-            if code != 0:
-                log('Не добавил %s : %s' % (p, out.strip()))
-                continue
-            log('Маршрут добавлен: %s -> %s' % (p, gw['nextHop']))
-        APPLIED[p] = key
-    if sorted(APPLIED) != before:
-        save_applied()
+    clones = [(p, None) for p, g, fl, i in rows if 'W' in fl and is_tunnel(i) and p.endswith('/32') and rs.has(p[:-3])]
+    route_bulk(RTM_DELETE, clones)
+    add = [(p, gw['nextHop']) for p in wanted if p not in have]
+    new = [p for p in wanted if p not in APPLIED]
+    APPLIED.update(dict.fromkeys(new, key))
+    if new or drop:
+        save_applied()   # до записи маршрутов: если помощника прервут, он знает, что убирать
+    if add:
+        errs = route_bulk(RTM_ADD, add)
+        busy = [x for x in add if errs.get(x[0]) == errno.EEXIST]
+        if busy:   # на этот адрес уже есть чужой маршрут (например, копия через туннель)
+            route_bulk(RTM_DELETE, [(p, None) for p, _ in busy])
+            for p, _ in busy:
+                del errs[p]
+            errs.update(route_bulk(RTM_ADD, busy))
+        for p in errs:
+            APPLIED.pop(p, None)
+        for p in list(errs)[:10]:
+            log('Не добавил %s : %s' % (p, os.strerror(errs[p])))
+        if errs:
+            log('Не добавлено маршрутов: %d' % len(errs))
+            save_applied()
+        done = [p for p, _ in add if p not in errs]
+        if done:
+            log_routes('добавлен', done, ' -> ' + gw['nextHop'])
+    update_index()
 
 
 def cleanup_routes():
     load_applied()
-    for p, v in list(APPLIED.items()):
-        route_cmd('delete', p, v.split('|')[0])
+    route_bulk(RTM_DELETE, [(p, v.split('|')[0]) for p, v in APPLIED.items()])
     APPLIED.clear()
     save_applied()
 
@@ -423,6 +540,16 @@ def route_iface(ip):
 
 
 # ---------- operations ----------
+def resolve_site(h):
+    # вместе с www: example.ru и www.example.ru часто на разных серверах
+    found = resolve(h)
+    if h.startswith('www.'):
+        found += resolve(h[4:])
+    elif h.count('.') == 1:
+        found += resolve('www.' + h)
+    return found
+
+
 def add_target(target, extra_ips, note):
     if denied_host(target):
         raise ValueError('Адреса Claude/Anthropic в обход добавлять нельзя')
@@ -445,11 +572,7 @@ def add_target(target, extra_ips, note):
     elif note and not e.get('note'):
         e['note'] = note
     if not is_net:
-        found = resolve(target)
-        if target.startswith('www.'):
-            found += resolve(target[4:])
-        elif target.count('.') == 1:
-            found += resolve('www.' + target)
+        found = resolve_site(target)
         ips = found + [x for x in (extra_ips or []) if x]
         ips = list(dict.fromkeys(x for x in ips if is_public(x) and x not in DENY_IPS and x not in SHARED_IPS))
         if not ips and not e['ips'] and any(x in SHARED_IPS for x in found):
@@ -463,34 +586,68 @@ def add_target(target, extra_ips, note):
                 raise ValueError('У %s только IPv6-адрес, а обход работает только для IPv4' % target)
             raise ValueError('Не удалось узнать адрес %s' % target)
         e['ips'] = list(dict.fromkeys(e['ips'] + ips))[-MAX_IPS:]
-    x = find_exclude(target)
-    if x:
-        EXCLUDE.remove(x)
+    for x in list(EXCLUDE):
+        if x['target'] == target:
+            EXCLUDE.remove(x)
+        elif is_net or RE_NET.match(x['target']):
+            continue
+        elif site_base(x['target']) == site_base(target):
+            EXCLUDE.remove(x)
+        elif target.endswith('.' + site_base(x['target'])):
+            # поддомен сайта, который держат в VPN: сам сайт остаётся там, адреса поддомена отдаём в обход
+            x['ips'] = [ip for ip in x['ips'] if ip not in e['ips']]
     save_data()
     sync_routes()
     log('Добавлено: %s (%s)' % (target, ', '.join(e['ips'])))
     return e
 
 
-def add_exclude(target, extra_ips):
+def add_exclude(target, extra_ips, note=''):
+    ips = []
     if RE_NET.match(target):
-        raise ValueError('Нужно имя сайта')
-    ips = list(dict.fromkeys(x for x in resolve(target) + [i for i in (extra_ips or []) if i] if is_public(x)))
-    if not ips:
-        raise ValueError('Не удалось узнать адрес %s' % target)
-    e = find_entry(target)
-    if e:
-        ENTRIES.remove(e)
-    x = find_exclude(target)
-    if x:
-        x['ips'] = list(dict.fromkeys(x['ips'] + ips))
+        if not is_public(target.split('/')[0]):
+            raise ValueError('Это не внешний адрес: %s' % target)
+        if '/' in target and not 16 <= int(target.split('/')[1]) <= 32:
+            raise ValueError('Слишком широкая подсеть: %s (можно от /16 до /32)' % target)
     else:
-        x = {'target': target, 'added': now_str(), 'ips': ips}
+        ips = list(dict.fromkeys(x for x in resolve_site(target) + [i for i in (extra_ips or []) if i] if is_public(x)))
+    x = find_exclude(target)
+    if not RE_NET.match(target) and not ips and not x:
+        raise ValueError('Не удалось узнать адрес %s' % target)
+    is_net = bool(RE_NET.match(target))
+    old = [e for e in ENTRIES if e['target'] == target or (not is_net and site_base(e['target']) == site_base(target))]
+    for e in old:
+        ENTRIES.remove(e)
+    if x:
+        x['ips'] = list(dict.fromkeys(x['ips'] + ips))[-MAX_IPS:]
+        if note and not x.get('note'):
+            x['note'] = note
+    else:
+        x = {'target': target, 'note': note, 'added': now_str(), 'ips': ips}
         EXCLUDE.append(x)
     save_data()
-    sync_routes()
+    # адреса и так идут через VPN - тысячи маршрутов не перебираем
+    if is_net or old or any(APPLIED_IDX.has(ip) for ip in ips):
+        sync_routes()
     log('Всегда через VPN: %s (%s)' % (target, ', '.join(ips)))
     return x
+
+
+def add_learned(target, new_ips, to_vpn):
+    # Расширение увидело новый адрес сайта из списка. Только дополняет запись: если её уже убрали
+    # или перенесли в другой список, ничего не делает (список у расширения бывает минутной давности).
+    x = find_exclude(target) if to_vpn else find_entry(target)
+    if not x or RE_NET.match(target):
+        return False
+    new = [ip for ip in dict.fromkeys(new_ips) if is_public(ip) and ip not in x['ips']
+           and (to_vpn or (ip not in DENY_IPS and ip not in SHARED_IPS))]
+    if new:
+        x['ips'] = (x['ips'] + new)[-MAX_IPS:]
+        save_data()
+        if any(APPLIED_IDX.has(ip) == to_vpn for ip in new):   # адрес сейчас идёт не туда
+            sync_routes()
+        log('Новые адреса %s%s: %s' % (target, ' (через VPN)' if to_vpn else '', ', '.join(new)))
+    return True
 
 
 def remove_target(target):
@@ -521,6 +678,15 @@ def update_all_hosts():
             e['ips'] = list(dict.fromkeys(e['ips'] + new))[-MAX_IPS:]
             changed = True
             log('Новые адреса %s: %s' % (e['target'], ', '.join(new)))
+    # у сайтов "всегда через VPN" адреса тоже меняются: без этого новый адрес ушёл бы мимо VPN с набором
+    for x in EXCLUDE:
+        if RE_NET.match(x['target']):
+            continue
+        new = [ip for ip in resolve(x['target']) if is_public(ip) and ip not in x['ips']]
+        if new:
+            x['ips'] = list(dict.fromkeys(x['ips'] + new))[-MAX_IPS:]
+            changed = True
+            log('Новые адреса %s (через VPN): %s' % (x['target'], ', '.join(new)))
     if changed:
         save_data()
 
@@ -566,13 +732,14 @@ def test_site(h):
 
 def host_status(h, seen_ip):
     e = find_entry(h)
-    rs = RangeSet(list(APPLIED))
-    ips = list(e['ips']) if e and e.get('ips') else resolve(h)
+    rs = APPLIED_IDX
+    ips = list(e['ips']) if e and e.get('ips') else [h] if is_ipv4(h) else resolve(h)
     covered = bool(ips) and all(rs.has(ip) for ip in ips)
     ip = seen_ip if seen_ip and is_public(seen_ip) else (ips[0] if ips else None)
     only6 = (not ips) and only_ipv6(h)
+    x = find_exclude(h) or (find_exclude_site(h) if not e and not covered else None)
     return {'host': h, 'listed': bool(e), 'covered': covered, 'denied': denied_host(h), 'entry': e, 'ips': ips,
-            'excluded': bool(find_exclude(h)), 'ip': ip, 'geo': get_geo(ip), 'direct': bool(ip and rs.has(ip)),
+            'excluded': bool(x), 'excludedAs': x['target'] if x else None, 'ip': ip, 'geo': get_geo(ip), 'direct': bool(ip and rs.has(ip)),
             'inSet': covering_set(ip), 'ipv6only': bool(only6)}
 
 
@@ -616,6 +783,36 @@ def geo_load(path):
     return len(rows)
 
 
+# ---------- все российские IP (набор set:rugeo) ----------
+# Тот же список, что $NotRuNets в service.ps1: узлы Cloudflare и Google, которые база местами
+# считает Россией. За ними зарубежные сайты, им место в VPN.
+NOT_RU_NETS = [
+    '173.245.48.0/20', '103.21.244.0/22', '103.22.200.0/22', '103.31.4.0/22', '141.101.64.0/18', '108.162.192.0/18',
+    '190.93.240.0/20', '188.114.96.0/20', '197.234.240.0/22', '198.41.128.0/17', '162.158.0.0/15', '104.16.0.0/13',
+    '104.24.0.0/14', '172.64.0.0/13', '131.0.72.0/22', '8.0.0.0/8', '138.249.126.0/24', '144.124.223.0/24',
+    '34.64.0.0/10', '64.233.160.0/19', '66.102.0.0/20', '66.249.64.0/19', '72.14.192.0/18', '74.125.0.0/16',
+    '108.177.0.0/17', '142.250.0.0/15', '172.217.0.0/16', '172.253.0.0/16', '173.194.0.0/16', '209.85.128.0/17',
+    '216.58.192.0/19', '216.239.32.0/19'] + PRIVATE_NETS
+
+
+def update_ru_geo():
+    global RU_GEO
+    r = subtract_ranges([(GEO['starts'][i], GEO['ends'][i]) for i, c in enumerate(GEO['codes']) if c == 'RU'], NOT_RU_NETS)
+    # защита от битой базы: у России десятки миллионов адресов
+    if len(r) < 1000:
+        log('База стран: для России только %d подсетей, оставляю прежние' % len(r))
+        return
+    RU_GEO = r
+    SET_IDX.pop('set:rugeo', None)
+
+
+def apply_ru_geo():
+    with LOCK:
+        update_ru_geo()
+        if find_entry('set:rugeo'):
+            sync_routes()
+
+
 def get_geo(ip):
     if not ip or not is_ipv4(ip) or not GEO['codes']:
         return None
@@ -650,6 +847,7 @@ def update_geo_db():
                     os.replace(tmp, GEO_FILE)
                     chown_like_root_dir(GEO_FILE)
                     log('База стран обновлена (%d диапазонов): %s' % (n, url))
+                    apply_ru_geo()
                     return
                 except Exception as ex:
                     log('База стран: не скачал %s (%s)' % (url, ex))
@@ -659,12 +857,14 @@ def update_geo_db():
                         pass
         if not GEO['codes'] and os.path.exists(GEO_FILE):
             log('База стран загружена: %d диапазонов' % geo_load(GEO_FILE))
+            apply_ru_geo()
     except Exception as ex:
         log('База стран: %s' % ex)
 
 
 # ---------- наборы подсетей ----------
 SET_DEFS = {
+    'rugeo': {'title': 'Все российские сайты', 'check': 'ria.ru', 'note': 'Все IP-адреса России по базе стран DB-IP'},
     'youtube': {'title': 'YouTube и Google', 'check': 'www.youtube.com', 'note': 'Подсети Google без Google Cloud (goog.json)'},
     'telegram': {'title': 'Telegram', 'check': 'web.telegram.org', 'note': 'Подсети Telegram (cidr.txt)'},
     'ru': {'title': 'Российские сервисы', 'check': 'www.avito.ru', 'note': 'Сети Яндекса, VK, банков, маркетплейсов и госсервисов (RIPE)'},
@@ -705,7 +905,14 @@ def set_prefixes(sid):
 def add_set(sid):
     if sid not in SET_DEFS:
         raise ValueError('Нет такого набора: %s' % sid)
-    prefixes = set_prefixes(sid)
+    if sid == 'rugeo':
+        if not RU_GEO:
+            update_geo_db()
+        if not RU_GEO:
+            raise ValueError('Нет базы стран: не удалось скачать')
+        prefixes = []   # в bypass.json не пишем: их 13 тысяч, берутся из базы стран
+    else:
+        prefixes = set_prefixes(sid)
     t = 'set:' + sid
     e = find_entry(t)
     if not e:
@@ -713,8 +920,9 @@ def add_set(sid):
         ENTRIES.append(e)
     e['prefixes'] = prefixes
     e['updated'] = now_str()
+    SET_IDX.pop(t, None)
     save_data()
-    log('Набор %s: %d подсетей, прописываю маршруты' % (SET_DEFS[sid]['title'], len(prefixes)))
+    log('Набор %s: %d подсетей, прописываю маршруты' % (SET_DEFS[sid]['title'], len(entry_prefixes(e))))
     sync_routes()
     return e
 
@@ -724,6 +932,8 @@ def update_sets():
         if not e['target'].startswith('set:'):
             continue
         sid = e['target'][4:]
+        if sid == 'rugeo':
+            continue   # обновляется вместе с базой стран
         try:
             old = datetime.strptime(e.get('updated') or '', '%Y-%m-%d %H:%M')
         except Exception:
@@ -737,6 +947,7 @@ def update_sets():
             with LOCK:
                 e['prefixes'] = new
                 e['updated'] = now_str()
+                SET_IDX.pop(e['target'], None)
                 save_data()
                 sync_routes()
         except Exception as ex:
@@ -747,7 +958,11 @@ def covering_set(ip):
     if not ip:
         return None
     for e in ENTRIES:
-        if e['target'].startswith('set:') and RangeSet(e.get('prefixes') or []).has(ip):
+        if not e['target'].startswith('set:'):
+            continue
+        if e['target'] not in SET_IDX:
+            SET_IDX[e['target']] = RangeSet(entry_prefixes(e))
+        if SET_IDX[e['target']].has(ip):
             return SET_DEFS.get(e['target'][4:], {}).get('title')
     return None
 
@@ -757,7 +972,7 @@ def update_vpn_state():
     global VPN_STATE
     if not GW:
         return
-    rs = RangeSet(list(APPLIED))
+    rs = APPLIED_IDX
     for probe in VPN_PROBES:
         if rs.has(probe):
             continue
@@ -781,15 +996,17 @@ MIME = {'.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', 
 
 
 def snapshot():
-    routes = set(APPLIED)
     out = []
     for e in ENTRIES:
         pref = entry_prefixes(e)
-        active = bool(pref) and all(p in routes for p in pref)
+        active = any(APPLIED_IDX.covers(p) for p in pref) and all(SET_OK_IDX.covers(p) for p in pref)
         if e['target'].startswith('set:'):
             d = SET_DEFS.get(e['target'][4:], {'title': e['target'], 'check': '', 'note': ''})
+            upd = e.get('updated', '')
+            if e['target'] == 'set:rugeo' and os.path.exists(GEO_FILE):
+                upd = datetime.fromtimestamp(os.path.getmtime(GEO_FILE)).strftime('%Y-%m-%d %H:%M')
             out.append({'target': e['target'], 'kind': 'set', 'title': d['title'], 'check': d['check'], 'note': d['note'],
-                        'added': e['added'], 'updated': e.get('updated', ''), 'count': len(pref), 'ips': [], 'geo': {},
+                        'added': e['added'], 'updated': upd, 'count': len(pref), 'ips': [], 'geo': {},
                         'active': active})
             continue
         base = [e['target'].split('/')[0]] if RE_NET.match(e['target']) else e['ips']
@@ -803,7 +1020,7 @@ def snapshot():
     return {
         'gateway': {'nextHop': GW['nextHop'], 'alias': GW['iface']} if GW else None,
         'zapret': zapret_status(),
-        'exclude': [{'target': x['target'], 'added': x['added'], 'ips': list(x['ips'])} for x in EXCLUDE],
+        'exclude': [{'target': x['target'], 'note': x.get('note', ''), 'added': x['added'], 'ips': list(x['ips'])} for x in EXCLUDE],
         'sets': [{'id': k, 'title': v['title'], 'added': bool(find_entry('set:' + k))} for k, v in SET_DEFS.items()],
         'entries': out,
     }
@@ -883,8 +1100,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     raise ValueError('На Mac zapret не используется')
                 return self.json(200, zapret_status())
             if path == '/api/covered':
-                with LOCK:
-                    rs = RangeSet(list(APPLIED))
+                rs = APPLIED_IDX
                 ips = [i for i in qs('ips').split(',') if is_ipv4(i)][:200]
                 return self.json(200, {ip: rs.has(ip) for ip in ips})
             if path == '/api/check':
@@ -900,7 +1116,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if not t:
                     return self.json(400, {'error': 'Неверный адрес'})
                 with LOCK:
-                    x = add_exclude(t, [i for i in (b.get('ips') or []) if is_ipv4(i)])
+                    if b.get('learn'):
+                        return self.json(200, {'learned': add_learned(t, [i for i in (b.get('ips') or []) if is_ipv4(i)], True)})
+                    x = add_exclude(t, [i for i in (b.get('ips') or []) if is_ipv4(i)], str(b.get('note') or ''))
                     return self.json(200, {'exclude': x, 'list': snapshot()})
             if path in ('/api/add', '/api/remove'):
                 if method != 'POST':
@@ -914,14 +1132,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             remove_target('set:' + m.group(1))
                             return self.json(200, snapshot())
                         e = add_set(m.group(1))
-                        return self.json(200, {'entry': {'target': e['target'], 'ips': [], 'count': len(e['prefixes'])}, 'list': snapshot()})
+                        return self.json(200, {'entry': {'target': e['target'], 'ips': [], 'count': len(entry_prefixes(e))}, 'list': snapshot()})
                     t = host_name(raw)
                     if not t:
                         return self.json(400, {'error': 'Неверный адрес'})
                     if path == '/api/remove':
                         remove_target(t)
                         return self.json(200, snapshot())
-                    if b.get('soft') and (find_exclude(t) or denied_host(t)):
+                    if b.get('learn'):
+                        return self.json(200, {'learned': add_learned(t, [i for i in (b.get('ips') or []) if is_ipv4(i)], False)})
+                    if b.get('soft') and (find_exclude_site(t) or denied_host(t)):
                         return self.json(200, {'skipped': True})
                     e = add_target(t, [i for i in (b.get('ips') or []) if isinstance(i, str)], str(b.get('note') or ''))
                     return self.json(200, {'entry': e, 'list': snapshot()})
@@ -965,13 +1185,14 @@ def background():
             s = os.path.getmtime(SELF)
             if s != stamp and s < now - 3:
                 stamp = s
-                py_compile.compile(SELF, cfile=os.devnull, doraise=True)
+                with open(SELF, encoding='utf-8') as f:
+                    compile(f.read(), SELF, 'exec')
                 log('Файл обновлён, перезапускаюсь')
                 os._exit(0)
-        except py_compile.PyCompileError as ex:
-            log('Новая версия с ошибками, остаюсь на старой: %s' % ex.msg.strip().splitlines()[-1])
-        except Exception:
-            pass
+        except (SyntaxError, ValueError) as ex:
+            log('Новая версия с ошибками, остаюсь на старой: %s' % ex)
+        except Exception as ex:
+            log('Проверка новой версии: %s' % ex)
         try:
             with LOCK:
                 update_vpn_state()
@@ -1016,12 +1237,19 @@ def main():
     ENTRIES, EXCLUDE = load_data()
     load_applied()
     t0 = time.time()
+    # база стран нужна до маршрутов: из неё берётся набор "Все российские сайты"
+    if os.path.exists(GEO_FILE):
+        try:
+            geo_load(GEO_FILE)
+            update_ru_geo()
+        except Exception as ex:
+            log('База стран: %s' % ex)
+    t1 = time.time()
     update_deny_ips()
     with LOCK:
         sync_routes()
-    log('Маршруты прописаны за %d мс' % int((time.time() - t0) * 1000))
-    if os.path.exists(GEO_FILE):
-        threading.Thread(target=lambda: (log('База стран загружена: %d диапазонов' % geo_load(GEO_FILE))), daemon=True).start()
+    log('Запуск: база стран %d диапазонов %d мс, маршруты (%d) %d мс'
+        % (len(GEO['codes']), (t1 - t0) * 1000, len(APPLIED), (time.time() - t1) * 1000))
     srv = Server(('127.0.0.1', PORT), Handler)
     threading.Thread(target=background, daemon=True).start()
     srv.serve_forever()

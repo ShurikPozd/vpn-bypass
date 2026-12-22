@@ -89,13 +89,14 @@ async function refresh() {
     }
   }
   where.hidden = !status.ip;
-  $('ruHint').hidden = !(status.geo && status.geo.code === 'RU' && !status.listed && !status.covered && !status.denied);
+  $('ruHint').hidden = !(status.geo && status.geo.code === 'RU' && !status.listed && !status.covered && !status.denied && !status.excluded);
 
   const t = $('toggle');
   // если кнопку нажимать нельзя - вместо неё строка-пояснение, "Проверить" на всю ширину
   let note = '';
   let noButton = false;
   if (status.denied) { note = 'Этот сайт всегда идёт через VPN'; noButton = true; }
+  else if (status.excluded) note = status.excludedAs && status.excludedAs !== host ? 'Вы держите в VPN сайт ' + status.excludedAs : 'Вы держите этот сайт в VPN';
   else if (!status.listed && status.ipv6only) { note = 'Обход работает только с IPv4-адресами'; noButton = true; }
   else if (!status.listed && status.inSet) note = 'Входит в набор "' + status.inSet + '"';
   else if (!status.listed && status.covered) note = 'Мимо VPN из-за другой записи в списке (общий адрес)';
@@ -104,19 +105,23 @@ async function refresh() {
   t.hidden = noButton;
   $('acts').classList.toggle('single', noButton);
   t.disabled = false;
-  // remove - убрать свою запись; exclude - сайт мимо VPN из-за чужой записи или набора,
-  // помощник вырежет его адреса и будет держать сайт в VPN
+  // remove - убрать свою запись; back - снять "всегда через VPN"; exclude - сайт мимо VPN
+  // из-за набора или чужой записи: помощник вырежет его адреса и будет держать сайт в VPN
+  // (своя запись при наборе тоже exclude: без неё сайт всё равно остался бы мимо VPN)
   let mode = 'add';
-  if (status.listed) mode = 'remove';
-  else if (status.covered) mode = 'exclude';
-  if (mode === 'add') {
-    t.textContent = 'Добавить в обход';
-    t.className = 'btn primary';
-  } else {
-    t.textContent = 'Убрать из обхода';
-    t.className = 'btn danger';
-  }
+  if (status.excluded) mode = 'back';
+  else if (status.listed && !status.inSet) mode = 'remove';
+  else if (status.listed || status.covered) mode = 'exclude';
+  const [label, cls] = {
+    add: ['Добавить в обход', 'btn primary'],
+    back: ['Вернуть в обход', 'btn primary'],
+    remove: ['Убрать из обхода', 'btn danger'],
+    exclude: ['Пустить через VPN', 'btn primary'],
+  }[mode];
+  t.textContent = label;
+  t.className = cls;
   t.dataset.mode = mode;
+  t.dataset.held = status.excludedAs || host;
 
   const main = tabState && tabState.hosts[host];
   $('mainErr').hidden = !(main && main.fail > 0 && main.ok === 0);
@@ -184,8 +189,14 @@ $('toggle').onclick = async () => {
       await bypassApi('/api/remove', { host });
       setResult('Убрано из обхода', 'ok');
     } else if (t.dataset.mode === 'exclude') {
-      await bypassApi('/api/exclude', { host, ips });
-      setResult('Убрано из обхода: сайт всегда идёт через VPN', 'ok');
+      await sendToVpn(tabState, host, ips);
+      setResult('Готово: сайт всегда идёт через VPN', 'ok');
+    } else if (t.dataset.mode === 'back') {
+      // снимаем "всегда через VPN"; если набора для сайта нет - добавляем его в обход записью
+      await bypassApi('/api/remove', { host: t.dataset.held });
+      const s = await bypassApi('/api/status?host=' + encodeURIComponent(host) + (ips[0] ? '&ip=' + ips[0] : ''));
+      if (!s.covered) await addSiteWithRelated(tabState, host, ips);
+      setResult('Готово: сайт снова идёт мимо VPN', 'ok');
     } else {
       const r = await addSiteWithRelated(tabState, host, ips);
       for (const h of r.extra) {
@@ -194,6 +205,7 @@ $('toggle').onclick = async () => {
       }
       setResult('Добавлено: ' + [host, ...r.extra].join(', '), 'ok');
     }
+    await chrome.runtime.sendMessage({ type: 'changed' });
     chrome.tabs.reload(tab.id, { bypassCache: true });
     await refresh();
   } catch (e) {

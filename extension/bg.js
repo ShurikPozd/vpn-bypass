@@ -75,6 +75,7 @@ chrome.webRequest.onBeforeRequest.addListener((d) => {
 // ---------- весь сайт: поддомены сайтов из списка добавляются сами ----------
 // В списке ozon.ru -> браузер сходил на xapi.ozon.ru (другой сервер) -> его IP
 // дописывается в запись ozon.ru, и следующие запросы идут мимо VPN.
+// То же для сайтов "всегда через VPN": их новые адреса дописываются туда.
 let listed = [];
 let listedAt = 0;
 async function getListed() {
@@ -82,9 +83,12 @@ async function getListed() {
   listedAt = Date.now();
   try {
     const s = await bypassApi('/api/list');
-    listed = (s.entries || [])
+    const rows = (items, path) => (items || [])
       .filter((e) => !e.kind && !/^\d{1,3}(\.\d{1,3}){3}(\/\d{1,2})?$/.test(e.target))
-      .map((e) => ({ target: e.target, base: e.target.replace(/^www\./, ''), ips: new Set(e.ips || []) }));
+      .map((e) => ({ target: e.target, base: e.target.replace(/^www\./, ''), ips: new Set(e.ips || []), path }));
+    // самое точное имя первым: ozon.ru в обходе, а seller.ozon.ru может быть в VPN
+    listed = [...rows(s.entries, '/api/add'), ...rows(s.exclude, '/api/exclude')]
+      .sort((a, b) => b.base.length - a.base.length);
   } catch {
     // помощник не запущен - попробуем позже
   }
@@ -102,8 +106,10 @@ async function learnSubdomain(url, ip) {
   if (learning.has(key)) return;
   learning.add(key);
   try {
-    await bypassApi('/api/add', { host: e.target, ips: [ip] });
-    e.ips.add(ip);
+    // learn: помощник только дополнит запись, но не вернёт ту, что вы уже убрали или перенесли
+    const r = await bypassApi(e.path, { host: e.target, ips: [ip], learn: true });
+    if (r.learned) e.ips.add(ip);
+    else listedAt = 0;
   } catch {
     // не вышло - попробуем при следующем запросе
   } finally {
@@ -179,8 +185,10 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({ id: 'bypass-add', title: 'Добавить сайт в обход VPN', contexts: ['page', 'frame', 'action'] });
+    chrome.contextMenus.create({ id: 'vpn-add', title: 'Пустить сайт через VPN', contexts: ['page', 'frame', 'action'] });
     chrome.contextMenus.create({ id: 'bypass-open', title: 'Открыть список обхода VPN', contexts: ['action'] });
     chrome.contextMenus.create({ id: 'bypass-link', title: 'Добавить сайт ссылки в обход VPN', contexts: ['link'] });
+    chrome.contextMenus.create({ id: 'vpn-link', title: 'Пустить сайт ссылки через VPN', contexts: ['link'] });
   });
 });
 
@@ -193,13 +201,14 @@ async function flash(tabId, text, color) {
   setTimeout(() => updateBadge(tabId), 4000);
 }
 
-async function addTabHost(tab) {
+// toVpn: обратное действие - не в обход, а всегда через VPN
+async function addTabHost(tab, toVpn) {
   await ready;
   const host = hostOf(tab.pendingUrl) || hostOf(tab.url) || (tabs[tab.id] && tabs[tab.id].main);
   if (!host) throw new Error('На этой странице добавлять нечего');
   const t = tabs[tab.id];
   const ips = t && t.hosts[host] ? t.hosts[host].ips : [];
-  const r = await addSiteWithRelated(t, host, ips);
+  const r = toVpn ? { extra: [], entry: await sendToVpn(t, host, ips) } : await addSiteWithRelated(t, host, ips);
   if (t) for (const h of r.extra) if (t.hosts[h]) t.hosts[h].fail = 0;
   listedAt = 0;
   chrome.tabs.reload(tab.id, { bypassCache: true });
@@ -211,12 +220,12 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     chrome.tabs.create({ url: BYPASS_API + '/', index: tab ? tab.index + 1 : undefined });
     return;
   }
-  if (info.menuItemId === 'bypass-link') {
+  if (info.menuItemId === 'bypass-link' || info.menuItemId === 'vpn-link') {
     // сайт из ссылки: страницу не перезагружаем, только отмечаем на значке
     const h = hostOf(info.linkUrl);
     try {
       if (!h) throw new Error('В этой ссылке нет сайта');
-      await bypassApi('/api/add', { host: h });
+      await bypassApi(info.menuItemId === 'vpn-link' ? '/api/exclude' : '/api/add', { host: h });
       listedAt = 0;
       if (tab) flash(tab.id, '✓', '#a0f923');
     } catch (e) {
@@ -225,9 +234,9 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     }
     return;
   }
-  if (info.menuItemId !== 'bypass-add' || !tab) return;
+  if ((info.menuItemId !== 'bypass-add' && info.menuItemId !== 'vpn-add') || !tab) return;
   try {
-    await addTabHost(tab);
+    await addTabHost(tab, info.menuItemId === 'vpn-add');
     flash(tab.id, '✓', '#a0f923');
   } catch (e) {
     await chrome.storage.session.set({ lastError: e.message });
@@ -244,6 +253,12 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       reply({ state: tabs[msg.tabId] || null, lastError: lastError || null });
     });
     return true;
+  }
+  if (msg.type === 'changed') {
+    // в попапе поменяли список - перечитать его при следующем запросе
+    listedAt = 0;
+    reply({});
+    return false;
   }
   if (msg.type === 'forget') {
     ready.then(() => {

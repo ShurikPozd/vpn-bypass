@@ -1,6 +1,7 @@
 #!/bin/bash
 # Консоль для помощника на Mac (аналог bypass.ps1): прав администратора не нужно.
-#   bypass.sh list | add <сайт> [заметка] | remove <сайт> | check <сайт> | status <сайт>
+#   bypass.sh list | add <сайт> [заметка] | vpn <сайт> [заметка] | remove <сайт> | check <сайт> | status <сайт>
+#   add set:rugeo - все российские сайты мимо VPN; vpn - наоборот, сайт всегда через VPN
 API=http://127.0.0.1:47800
 H=(-s -m 60 -H 'X-Bypass: 1')
 json() { /usr/bin/python3 -c 'import json,sys; print(json.dumps({"host":sys.argv[1],"note":sys.argv[2] if len(sys.argv)>2 else ""}))' "$@"; }
@@ -13,8 +14,11 @@ for e in d["entries"]:
 for x in d["exclude"]: print("всегда через VPN:", x["target"])
 print("шлюз:", d["gateway"], " VPN:", d["zapret"]["vpn"])' ;;
   add)    curl "${H[@]}" -X POST -H 'Content-Type: application/json' -d "$(json "$2" "$3")" $API/api/add | pretty ;;
+  vpn)    curl "${H[@]}" -X POST -H 'Content-Type: application/json' -d "$(json "$2" "$3")" $API/api/exclude | /usr/bin/python3 -c 'import json,sys
+d=json.load(sys.stdin)
+print(d.get("error") or "Всегда через VPN: %s %s" % (d["exclude"]["target"], ", ".join(d["exclude"]["ips"])))' ;;
   remove) curl "${H[@]}" -X POST -H 'Content-Type: application/json' -d "$(json "$2")" $API/api/remove | pretty ;;
   check)  curl "${H[@]}" "$API/api/check?host=$2" | pretty ;;
   status) curl "${H[@]}" "$API/api/status?host=$2" | pretty ;;
-  *) echo "bypass.sh list | add <сайт> [заметка] | remove <сайт> | check <сайт> | status <сайт>" ;;
+  *) echo "bypass.sh list | add <сайт> [заметка] | vpn <сайт> [заметка] | remove <сайт> | check <сайт> | status <сайт>" ;;
 esac

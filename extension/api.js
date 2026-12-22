@@ -54,6 +54,18 @@ function relatedHosts(state, host) {
   return { sameIps: [...new Set(sameIps)], other };
 }
 
+// Обратное добавление: сайт всегда идёт через VPN, даже если его адрес попал в обход
+// через набор или чужую запись. Адреса его поддоменов уходят в ту же запись.
+async function sendToVpn(state, host, ips) {
+  // только сам сайт и его поддомены: seller.ozon.ru в VPN не должен утащить туда весь ozon.ru
+  const base = host.replace(/^www\./, '');
+  const own = Object.entries((state && state.hosts) || {})
+    .filter(([name]) => name === base || name.endsWith('.' + base))
+    .flatMap(([, h]) => h.ips);
+  const r = await bypassApi('/api/exclude', { host, ips: [...new Set([...(ips || []), ...own])] });
+  return r.exclude;
+}
+
 // Добавить сайт и всё, что ему нужно. Возвращает запись сайта и имена добавленных доменов.
 async function addSiteWithRelated(state, host, ips, note) {
   const rel = relatedHosts(state, host);

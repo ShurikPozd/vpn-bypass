@@ -86,7 +86,7 @@ button, input { font: inherit; color: inherit; }
 .head .grow { flex: 1; min-width: 12em; }
 
 .add {
-  display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1.3fr) auto; gap: .7em;
+  display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1.3fr) auto auto; gap: .7em;
   margin: clamp(16px, 2vw, 28px) 0; padding: clamp(14px, 1.5vw, 22px);
   background: var(--bg-2); border: 1px solid var(--line); border-radius: var(--radius);
 }
@@ -103,6 +103,8 @@ button, input { font: inherit; color: inherit; }
 .sets-title { color: var(--muted); font-size: var(--fs-small); }
 .sets-list { display: flex; flex-wrap: wrap; gap: .6em; justify-content: center; }
 .list { display: grid; gap: .7em; }
+.group { margin: .6em 0 0; font-size: calc(var(--fs) * 1.1); font-weight: 600; text-align: center; }
+.group:first-child { margin-top: 0; }
 .row {
   display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.6fr) 8em 15em; align-items: center; gap: .6em 1.2em;
   padding: clamp(12px, 1.2vw, 18px) clamp(14px, 1.5vw, 22px);
@@ -143,7 +145,6 @@ button, input { font: inherit; color: inherit; }
 
 @media (max-width: 900px) {
   .add { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-  .add .btn { grid-column: 1 / -1; }
   .row { grid-template-columns: minmax(0, 1fr) auto; }
   .row .pill { justify-self: end; }
   .row .ips { grid-column: 1 / -1; grid-row: 2; }

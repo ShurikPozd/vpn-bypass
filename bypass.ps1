@@ -1,7 +1,9 @@
 ﻿# VPN-обход: команды для консоли.
 #   bypass.ps1 list
 #   bypass.ps1 add <сайт|ссылка|IP|подсеть> [заметка]
-#   bypass.ps1 add set:youtube | set:telegram   - готовые наборы подсетей
+#   bypass.ps1 add set:rugeo           - все российские сайты (по IP) мимо VPN
+#   bypass.ps1 add set:ru | set:youtube | set:telegram   - готовые наборы подсетей
+#   bypass.ps1 vpn <сайт|IP|подсеть> [заметка]  - наоборот: всегда через VPN (отмена - remove)
 #   bypass.ps1 remove <сайт|IP|подсеть>
 #   bypass.ps1 check <сайт|ссылка>     - открывается ли сайт и через что идёт
 #   bypass.ps1 status <сайт>           - в обходе или нет
@@ -38,6 +40,10 @@ function Invoke-Api([string]$method, [string]$path, $body) {
 }
 function Show-List($snap) {
     if ($snap.gateway) { "Шлюз мимо VPN: $($snap.gateway.nextHop) ($($snap.gateway.alias))" } else { 'Шлюз мимо VPN не найден' }
+    if ($snap.exclude) {
+        'Всегда через VPN:'
+        foreach ($x in $snap.exclude) { "  $($x.target)$(if ($x.note) { " - $($x.note)" })" }
+    }
     if (-not $snap.entries) { 'Список пуст'; return }
     $snap.entries | ForEach-Object {
         [pscustomobject]@{
@@ -66,6 +72,11 @@ switch ($Command.ToLowerInvariant()) {
         if ($r.entry.count) { "Добавлен набор $($r.entry.target): $($r.entry.count) подсетей" }
         else { "Добавлено: $($r.entry.target) -> $(@($r.entry.ips) -join ', ')" }
     }
+    'vpn'    {
+        if (-not $Target) { throw 'Укажите сайт: bypass.ps1 vpn example.ru' }
+        $r = Invoke-Api POST '/api/exclude' @{ host = $Target; note = ($Note -join ' ') }
+        "Всегда через VPN: $($r.exclude.target)$(if ($r.exclude.ips) { " -> $(@($r.exclude.ips) -join ', ')" })"
+    }
     'remove' {
         if (-not $Target) { throw 'Укажите сайт: bypass.ps1 remove example.ru' }
         $null = Invoke-Api POST '/api/remove' @{ host = $Target }
@@ -78,7 +89,10 @@ switch ($Command.ToLowerInvariant()) {
     'status' {
         if (-not $Target) { throw 'Укажите сайт: bypass.ps1 status example.ru' }
         $s = Invoke-Api GET ('/api/status?host=' + [Uri]::EscapeDataString($Target))
-        if ($s.covered) { "$($s.host): в обходе VPN" } else { "$($s.host): идёт через VPN" }
+        $set = if (-not $s.listed -and $s.inSet) { ' (набор "' + $s.inSet + '")' }
+        if ($s.covered) { "$($s.host): в обходе VPN$set" }
+        elseif ($s.excluded) { "$($s.host): всегда через VPN (так задано вами)" }
+        else { "$($s.host): идёт через VPN" }
     }
     'open'   { Start-Process "$Base/" }
     'zapret' {
@@ -98,7 +112,7 @@ switch ($Command.ToLowerInvariant()) {
         if ($z.bat) { "Стратегия: $($z.bat)" }
         "VPN сейчас: $(if ($z.vpn) { 'включён' } elseif ($z.vpn -eq $false) { 'выключен' } else { 'не понятно' }), zapret: $(if ($z.running) { 'работает' } else { 'не запущен' })"
     }
-    default  { throw "Неизвестная команда: $Command. Есть: list, add, remove, check, status, open, zapret" }
+    default  { throw "Неизвестная команда: $Command. Есть: list, add, vpn, remove, check, status, open, zapret" }
 }
 } catch {
     Write-Host "Ошибка: $($_.Exception.Message)" -ForegroundColor Red
