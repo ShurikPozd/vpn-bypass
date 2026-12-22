@@ -64,7 +64,7 @@ async function refresh() {
   const on = status.covered;
   const pill = $('pill');
   pill.className = 'pill ' + (on ? 'on' : 'off');
-  pill.textContent = on ? 'Мимо VPN' : (status.ipv6only ? 'Только IPv6' : 'Через VPN');
+  pill.textContent = on ? 'Сейчас мимо VPN' : (status.ipv6only ? 'Только IPv6' : 'Сейчас через VPN');
 
   // IP, к которому подключился браузер, и его страна (база DB-IP в помощнике)
   const where = $('where');
@@ -112,13 +112,14 @@ async function refresh() {
   if (status.excluded) mode = 'back';
   else if (status.listed && !status.inSet) mode = 'remove';
   else if (status.listed || status.covered) mode = 'exclude';
+  // цвет и значок показывают, куда сайт пойдёт после нажатия: primary - мимо VPN, vpn - через VPN
   const [label, cls] = {
     add: ['Добавить в обход', 'btn primary'],
     back: ['Вернуть в обход', 'btn primary'],
-    remove: ['Убрать из обхода', 'btn danger'],
-    exclude: ['Пустить через VPN', 'btn primary'],
+    remove: ['Убрать из обхода', 'btn vpn'],
+    exclude: ['Пустить через VPN', 'btn vpn'],
   }[mode];
-  t.textContent = label;
+  $('toggleText').textContent = label;
   t.className = cls;
   t.dataset.mode = mode;
   t.dataset.held = status.excludedAs || host;
@@ -261,6 +262,9 @@ $('openList').onclick = () => {
   } catch (e) {
     show('site');
     $('host').textContent = host;
+    // статуса нет (адрес без точки вроде http://router, сбой помощника): нажимать нечего, только текст ошибки
+    $('pill').hidden = true;
+    $('acts').hidden = true;
     setResult(e.message, 'bad');
   }
 })();

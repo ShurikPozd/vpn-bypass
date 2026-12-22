@@ -7,8 +7,9 @@
 ![Список сайтов в обходе](docs/list-dark.png)
 
 <p>
-  <img src="docs/popup-ya.png" width="300" alt="Попап: сайт идёт через VPN">
-  <img src="docs/popup-youtube.png" width="300" alt="Попап: сайт входит в набор">
+  <img src="docs/popup-add.png" width="270" alt="Попап: сайт идёт через VPN, кнопка Добавить в обход">
+  <img src="docs/popup-set.png" width="270" alt="Попап: сайт из набора идёт мимо VPN, кнопка Пустить через VPN">
+  <img src="docs/popup-vpn.png" width="270" alt="Попап: сайт всегда через VPN, кнопка Вернуть в обход">
 </p>
 
 ## Что умеет

@@ -14,6 +14,9 @@
   --warn: #b5541c;
   --warn-soft: #fbeadf;
   --danger: #c7362f;
+  --vpn: #ff9d57;
+  --vpn-2: #ff8a36;
+  --on-vpn: #2a1303;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -93,7 +96,7 @@ button { font: inherit; color: inherit; }
 }
 .pill::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
 .pill.on { background: var(--accent-soft); color: var(--accent-ink); }
-.pill.off { background: var(--bg-3); color: var(--muted); }
+.pill.off { background: var(--warn-soft); color: var(--warn); }
 
 .acts { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; margin-top: 14px; }
 .acts.single { grid-template-columns: minmax(0, 1fr); }
@@ -109,6 +112,10 @@ button { font: inherit; color: inherit; }
 .btn:disabled { opacity: .55; cursor: default; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
 .btn.primary:hover { background: var(--accent-2); border-color: var(--accent-2); }
+/* цвет кнопки = куда пойдёт сайт: зелёная - мимо VPN, оранжевая - через VPN */
+.btn.vpn { background: var(--vpn); border-color: var(--vpn); color: var(--on-vpn); font-weight: 600; }
+.btn.vpn:hover { background: var(--vpn-2); border-color: var(--vpn-2); }
+.btn.vpn .ic-direct, .btn.primary .ic-vpn { display: none; }
 .btn.danger { color: var(--danger); }
 .btn.ghost { background: transparent; }
 .btn.wide { width: 100%; }

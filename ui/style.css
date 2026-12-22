@@ -14,6 +14,9 @@
   --warn: #b5541c;
   --warn-soft: #fbeadf;
   --danger: #c7362f;
+  --vpn: #ff9d57;
+  --vpn-2: #ff8a36;
+  --on-vpn: #2a1303;
   --radius: 14px;
   --fs: clamp(15px, 0.55vw + 11px, 20px);
   --fs-small: clamp(13px, 0.4vw + 10px, 16px);
@@ -63,6 +66,9 @@ button, input { font: inherit; color: inherit; }
 .btn:disabled { opacity: .55; cursor: default; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
 .btn.primary:hover { background: var(--accent-2); border-color: var(--accent-2); }
+/* цвет кнопки = куда пойдёт сайт: зелёная - мимо VPN, оранжевая - через VPN */
+.btn.vpn { background: var(--vpn); border-color: var(--vpn); color: var(--on-vpn); font-weight: 600; }
+.btn.vpn:hover { background: var(--vpn-2); border-color: var(--vpn-2); }
 .btn.danger { color: var(--danger); }
 .btn.ghost { background: transparent; }
 
