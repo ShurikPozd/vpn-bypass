@@ -1,5 +1,8 @@
 /* страница после установки: три шага для Chrome */
 .setup { max-width: 1100px; font-size: calc(var(--fs) * 1.1); }
+.other { margin-top: clamp(16px, 2vw, 28px); padding: clamp(14px, 1.6vw, 24px); background: var(--warn-soft); border-radius: var(--radius); }
+.other p { margin: 0; }
+.other a { color: inherit; font-weight: 600; }
 .steps { list-style: none; counter-reset: step; margin: clamp(16px, 2vw, 28px) 0; padding: 0; display: grid; gap: .8em; }
 .steps > li {
   counter-increment: step; position: relative;

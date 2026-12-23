@@ -18,6 +18,8 @@ $('dir').textContent = isMac ? DIRS.mac : DIRS.win;
 $('where').textContent = isMac ? 'Окно Finder с этой папкой уже открыто.' : 'Окно Проводника с этой папкой уже открыто.';
 if (isMac) $('alt').textContent = 'Нажмите «Загрузить распакованное», затем Cmd+Shift+G, вставьте путь и нажмите Enter:';
 
+$('other').hidden = /Chrome\//.test(navigator.userAgent);
+
 for (const b of document.querySelectorAll('[data-copy]')) {
   b.onclick = async () => {
     const code = $(b.dataset.copy);
