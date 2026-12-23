@@ -60,7 +60,7 @@ exit $code
     }
     $ok = $false
     if ($p.ExitCode -eq 0) {
-        for ($i = 0; $i -lt 40 -and -not $ok; $i++) {
+        for ($i = 0; $i -lt 160 -and -not $ok; $i++) {
             try { $null = Invoke-RestMethod "$api/api/ping" -Headers $h -TimeoutSec 2; $ok = $true } catch { Start-Sleep -Milliseconds 500 }
         }
     }

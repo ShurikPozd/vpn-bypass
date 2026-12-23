@@ -33,7 +33,8 @@ EOF
 chown root:wheel "$PLIST"; chmod 644 "$PLIST"
 launchctl bootout system/$LABEL 2>/dev/null || true
 launchctl bootstrap system "$PLIST"
-for i in 1 2 3 4 5 6 7 8 9 10; do
+# при повторной установке сначала читается база стран и ставятся 13 тысяч маршрутов: на старом Mac это дольше 10 секунд
+for ((i = 0; i < 90; i++)); do
   sleep 1
   if curl -s -m 2 -H 'X-Bypass: 1' http://127.0.0.1:47800/api/ping | grep -q '"ok"'; then
     echo "Готово: помощник работает, список: http://127.0.0.1:47800/"; exit 0
