@@ -3,18 +3,20 @@
 #   bypass.sh list | add <сайт> [заметка] | vpn <сайт> [заметка] | remove <сайт> | check <сайт> | status <сайт>
 #   add set:rugeo - все российские сайты мимо VPN; vpn - наоборот, сайт всегда через VPN
 API=http://127.0.0.1:47800
+PY="$(cd "$(dirname "$0")/.." && pwd)/python/bin/python3"
+[ -x "$PY" ] || PY=/usr/bin/python3
 H=(-s -m 60 -H 'X-Bypass: 1')
-json() { /usr/bin/python3 -c 'import json,sys; print(json.dumps({"host":sys.argv[1],"note":sys.argv[2] if len(sys.argv)>2 else ""}))' "$@"; }
-pretty() { /usr/bin/python3 -m json.tool --no-ensure-ascii 2>/dev/null || cat; }
+json() { "$PY" -c 'import json,sys; print(json.dumps({"host":sys.argv[1],"note":sys.argv[2] if len(sys.argv)>2 else ""}))' "$@"; }
+pretty() { "$PY" -m json.tool --no-ensure-ascii 2>/dev/null || cat; }
 case "$1" in
-  list)   curl "${H[@]}" $API/api/list | /usr/bin/python3 -c 'import json,sys
+  list)   curl "${H[@]}" $API/api/list | "$PY" -c 'import json,sys
 d=json.load(sys.stdin)
 for e in d["entries"]:
     print(("+" if e["active"] else "-"), e["target"], ("(%d подсетей)" % e["count"]) if e.get("kind")=="set" else ", ".join(e["ips"][:4]), ("- "+e["note"]) if e.get("note") else "")
 for x in d["exclude"]: print("всегда через VPN:", x["target"])
 print("шлюз:", d["gateway"], " VPN:", d["zapret"]["vpn"])' ;;
   add)    curl "${H[@]}" -X POST -H 'Content-Type: application/json' -d "$(json "$2" "$3")" $API/api/add | pretty ;;
-  vpn)    curl "${H[@]}" -X POST -H 'Content-Type: application/json' -d "$(json "$2" "$3")" $API/api/exclude | /usr/bin/python3 -c 'import json,sys
+  vpn)    curl "${H[@]}" -X POST -H 'Content-Type: application/json' -d "$(json "$2" "$3")" $API/api/exclude | "$PY" -c 'import json,sys
 d=json.load(sys.stdin)
 print(d.get("error") or "Всегда через VPN: %s %s" % (d["exclude"]["target"], ", ".join(d["exclude"]["ips"])))' ;;
   remove) curl "${H[@]}" -X POST -H 'Content-Type: application/json' -d "$(json "$2")" $API/api/remove | pretty ;;

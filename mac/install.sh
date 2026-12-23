@@ -6,12 +6,13 @@
 set -e
 if [ "$(id -u)" != 0 ]; then echo "Нужно запустить через sudo: sudo bash $0"; exit 1; fi
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
-PY=/Library/Developer/CommandLineTools/usr/bin/python3
+PY="$DIR/python/bin/python3"     # свой Python кладёт get.sh
+[ -x "$PY" ] || PY=/Library/Developer/CommandLineTools/usr/bin/python3
 [ -x "$PY" ] || PY=/usr/bin/python3
 LABEL=local.vpn-bypass
 PLIST=/Library/LaunchDaemons/$LABEL.plist
 
-"$PY" -m py_compile "$DIR/mac/service.py"
+"$PY" -B -c 'import sys; compile(open(sys.argv[1], encoding="utf-8").read(), sys.argv[1], "exec")' "$DIR/mac/service.py"
 cat > "$PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -21,6 +22,7 @@ cat > "$PLIST" <<EOF
   <key>ProgramArguments</key>
   <array><string>$PY</string><string>-B</string><string>$DIR/mac/service.py</string></array>
   <key>WorkingDirectory</key><string>$DIR</string>
+  <key>EnvironmentVariables</key><dict><key>SSL_CERT_FILE</key><string>/etc/ssl/cert.pem</string></dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>5</integer>

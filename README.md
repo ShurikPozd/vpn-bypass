@@ -37,28 +37,44 @@ VPN-клиент заворачивает весь трафик в туннел�
 Помощник (`service.ps1`) работает фоном от SYSTEM: его запускает задача Планировщика "VPN Bypass" при старте Windows. Поэтому права администратора нужны только при установке. Управлять им можно со страницы, из расширения или из консоли через локальный адрес `127.0.0.1:47800`. Запросы с обычных сайтов он отклоняет.
 
 ## Установка
-Нужны Windows 10/11 и PowerShell 5.1 (уже есть в системе). Больше ничего ставить не надо.
+Одна строка в терминале ставит всё, кроме кнопки в браузере. Кнопку добавите сами в три шага: страница с ними откроется в конце. Скачанный файл для двойного щелчка здесь не лучше: macOS и Windows блокируют неподписанные установщики, а подпись платная.
 
-1. Скачайте репозиторий в папку, где он будет жить, например `C:\Program Files\vpn-bypass` (см. "Безопасность").
-2. Запустите `install.ps1` и подтвердите запрос UAC:
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File .\install.ps1
+### Mac
+1. Откройте программу «Терминал» (Cmd+пробел, наберите `Терминал`).
+2. Вставьте строку и нажмите Enter:
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/ShurikPozd/vpn-bypass/main/mac/get.sh | bash
    ```
-   Установщик зарегистрирует задачу "VPN Bypass", запустит помощник и сделает ярлык "VPN обход" на рабочем столе. Если раньше вы вручную прописывали маршруты `route -p add ... metric 1`, он перенесёт их в список.
-3. Расширение: `chrome://extensions` -> "Режим разработчика" -> "Загрузить распакованное" -> папка `extension`.
+3. Введите пароль от Mac. При вводе он не виден, это нормально.
 
-Удаление: `uninstall.ps1` (сам список `bypass.json` остаётся).
+### Windows 10 и 11
+1. Откройте PowerShell (Пуск, наберите `PowerShell`).
+2. Вставьте строку и нажмите Enter:
+   ```powershell
+   irm https://raw.githubusercontent.com/ShurikPozd/vpn-bypass/main/get.ps1 | iex
+   ```
+3. Windows спросит разрешение: нажмите «Да».
 
-## macOS
-Помощник для Mac лежит в `mac/service.py`: то же расширение и та же страница со списком. Нужен Python 3 из Command Line Tools (`xcode-select --install`). Проверено на Apple Silicon с Paper VPN (Outline). Переключения zapret на Mac нет.
+### Что произойдёт
+- Помощник ставится как служба и запускается вместе с компьютером. Папка программы: `/Library/Application Support/vpn-bypass` на Mac, `C:\Program Files\vpn-bypass` на Windows. Менять файлы в ней может только администратор.
+- На Mac рядом кладётся свой Python 3.13 ([python-build-standalone](https://github.com/astral-sh/python-build-standalone), 22 МБ, сумма SHA-256 проверяется).
+- В пустой список добавляется набор «Все российские сайты». Готовый список не меняется.
+- **Обновить:** запустите ту же строку ещё раз, сама программа не обновляется.
+- **Удалить** (список сайтов остаётся в папке программы):
+  ```bash
+  sudo bash "/Library/Application Support/vpn-bypass/mac/uninstall.sh"
+  ```
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File "C:\Program Files\vpn-bypass\uninstall.ps1"
+  ```
 
-```bash
-sudo bash ~/vpn-bypass/mac/install.sh      # служба launchd, пароль нужен один раз
-bash ~/vpn-bypass/mac/bypass.sh list       # также add, vpn, remove, check, status
-sudo bash ~/vpn-bypass/mac/uninstall.sh    # удалить, список сайтов останется
-```
+### Вручную из своей папки
+Скачайте репозиторий и запустите установщик оттуда. Кто может менять эту папку, тот может выполнить код с правами SYSTEM или root (см. «Безопасность»).
+- Windows: `powershell -ExecutionPolicy Bypass -File .\install.ps1`. Если раньше вы прописывали маршруты `route -p add ... metric 1`, он перенесёт их в список.
+- Mac: `sudo bash mac/install.sh`. Нужен Python 3 из Command Line Tools (`xcode-select --install`).
+- Расширение: `chrome://extensions` -> «Режим разработчика» -> «Загрузить распакованное» -> папка `extension`.
 
-Служба работает от root и запускает файл из папки, куда вы положили репозиторий. Кто может менять эту папку, тот может выполнить код с правами root.
+Помощник для Mac: `mac/service.py`, команды те же, что ниже, через `mac/bypass.sh`. Проверено на Apple Silicon с Paper VPN (Outline). Переключения zapret на Mac нет.
 
 ## Команды
 ```powershell

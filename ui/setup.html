@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VPN обход: кнопка в браузере</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="setup.css">
+</head>
+<body>
+<main class="page setup">
+  <header class="head">
+    <img class="logo" src="icon.svg" alt="">
+    <div class="grow">
+      <h1>Осталось добавить кнопку в браузер</h1>
+      <div class="sub" id="state" role="status">Проверяю помощника...</div>
+    </div>
+  </header>
+
+  <ol class="steps">
+    <li>
+      <h2>Откройте страницу расширений</h2>
+      <p>Скопируйте адрес и вставьте его в новую вкладку.</p>
+      <div class="copy"><code id="url">chrome://extensions</code><button class="btn primary" type="button" data-copy="url">Скопировать</button></div>
+    </li>
+    <li>
+      <h2>Включите «Режим разработчика»</h2>
+      <p>Переключатель справа вверху на той странице.</p>
+    </li>
+    <li>
+      <h2>Перетащите туда папку <span class="nowrap">extension</span></h2>
+      <p id="where">Окно с этой папкой уже открыто.</p>
+      <details>
+        <summary>Не перетаскивается</summary>
+        <p id="alt">Нажмите «Загрузить распакованное» и вставьте путь:</p>
+        <div class="copy"><code id="dir"></code><button class="btn" type="button" data-copy="dir">Скопировать</button></div>
+      </details>
+    </li>
+  </ol>
+
+  <p class="after">Готово, когда в списке появилось расширение «VPN обход». Закрепите его: значок пазла справа от адресной строки, затем булавка.</p>
+</main>
+<script src="setup.js"></script>
+</body>
+</html>

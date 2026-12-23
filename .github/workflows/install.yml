@@ -1,0 +1,86 @@
+# Установка одной строкой на чистых Mac и Windows: ставится, отвечает, обновляется, удаляется.
+name: install
+on:
+  push:
+    paths: ['get.ps1', 'install.ps1', 'uninstall.ps1', 'service.ps1', 'mac/**', 'ui/**', '.github/workflows/install.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  VPN_BYPASS_REF: ${{ github.sha }}
+  VPN_BYPASS_NO_OPEN: '1'
+  RAW: https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - name: Установить
+        run: curl -fsSL "$RAW/mac/get.sh" | bash
+      - name: Проверить
+        run: |
+          D="/Library/Application Support/vpn-bypass"
+          A=(-fsS -m 60 -H 'X-Bypass: 1')
+          curl "${A[@]}" http://127.0.0.1:47800/api/list > list.json
+          "$D/python/bin/python3" - <<'EOF'
+          import json
+          e = [x for x in json.load(open('list.json'))['entries'] if x['target'] == 'set:rugeo']
+          assert e and e[0]['count'] > 5000, e
+          print('подсетей:', e[0]['count'])
+          EOF
+          grep -F "$D/python/bin/python3" /Library/LaunchDaemons/local.vpn-bypass.plist
+          curl "${A[@]}" 'http://127.0.0.1:47800/api/check?host=example.com' | grep '"ok": *true'
+          for f in setup.html setup.css setup.js; do curl "${A[@]}" -o /dev/null http://127.0.0.1:47800/$f; done
+          bash "$D/mac/bypass.sh" list
+          test -z "$(find "$D" ! -user root)" && test -r "$D/extension/manifest.json"
+      - name: Повторный запуск не портит список
+        run: |
+          D="/Library/Application Support/vpn-bypass"
+          bash "$D/mac/bypass.sh" add example.com проверка
+          curl -fsSL "$RAW/mac/get.sh" | bash
+          bash "$D/mac/bypass.sh" list | tee out.txt
+          grep example.com out.txt && grep set:rugeo out.txt
+      - name: Удалить
+        run: |
+          sudo bash "/Library/Application Support/vpn-bypass/mac/uninstall.sh"
+          test ! -f /Library/LaunchDaemons/local.vpn-bypass.plist
+          ! curl -s -m 3 http://127.0.0.1:47800/
+      - name: Журнал
+        if: failure()
+        run: sudo tail -n 40 "/Library/Application Support/vpn-bypass/"*.log "/Library/Application Support/vpn-bypass/mac/"*.log
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - name: Установить
+        run: irm "$env:RAW/get.ps1" | iex
+      - name: Проверить
+        run: |
+          $h = @{ 'X-Bypass' = '1' }
+          $e = (irm http://127.0.0.1:47800/api/list -Headers $h).entries | ? { $_.target -eq 'set:rugeo' }
+          "subnets: $($e.count)"
+          if ($e.count -lt 5000) { throw 'no set' }
+          foreach ($f in 'setup.html', 'setup.css', 'setup.js') { $null = iwr "http://127.0.0.1:47800/$f" -UseBasicParsing }
+          if (-not (Test-Path "$env:ProgramFiles\vpn-bypass\extension\manifest.json")) { throw 'no extension' }
+          if (-not (Test-Path (Join-Path ([Environment]::GetFolderPath('Desktop')) 'VPN*.url'))) { throw 'no shortcut' }
+      - name: Повторный запуск не портит список
+        run: |
+          & "$env:ProgramFiles\vpn-bypass\bypass.ps1" add example.com test
+          irm "$env:RAW/get.ps1" | iex
+          $t = (irm http://127.0.0.1:47800/api/list -Headers @{ 'X-Bypass' = '1' }).entries.target
+          "$t"
+          if ($t -notcontains 'example.com' -or $t -notcontains 'set:rugeo') { throw 'list lost' }
+      - name: Удалить
+        run: |
+          & "$env:ProgramFiles\vpn-bypass\uninstall.ps1"
+          if (Get-ScheduledTask 'VPN Bypass' -ErrorAction SilentlyContinue) { throw 'task left' }
+      - name: Журнал
+        if: failure()
+        run: Get-Content "$env:ProgramFiles\vpn-bypass\*.log" -Tail 40 -Encoding UTF8
