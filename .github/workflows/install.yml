@@ -4,6 +4,9 @@ on:
   push:
     paths: ['get.ps1', 'install.ps1', 'uninstall.ps1', 'service.ps1', 'mac/**', 'ui/**', '.github/workflows/install.yml']
   workflow_dispatch:
+concurrency:
+  group: install-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 env:
@@ -30,7 +33,9 @@ jobs:
           import json
           e = [x for x in json.load(open('list.json'))['entries'] if x['target'] == 'set:rugeo']
           assert e and e[0]['count'] > 5000, e
-          print('подсетей:', e[0]['count'])
+          r = [x for x in json.load(open('list.json'))['entries'] if x['target'] == 'set:ru']
+          assert r and r[0]['count'] > 50, r
+          print('подсетей:', e[0]['count'], r[0]['count'])
           EOF
           grep -F "$D/python/bin/python3" /Library/LaunchDaemons/local.vpn-bypass.plist
           curl "${A[@]}" 'http://127.0.0.1:47800/api/check?host=example.com' | grep '"ok": *true'
@@ -67,6 +72,8 @@ jobs:
           $e = (irm http://127.0.0.1:47800/api/list -Headers $h).entries | ? { $_.target -eq 'set:rugeo' }
           "subnets: $($e.count)"
           if ($e.count -lt 5000) { throw 'no set' }
+          $r = (irm http://127.0.0.1:47800/api/list -Headers $h).entries | ? { $_.target -eq 'set:ru' }
+          if ($r.count -lt 50) { throw 'no set:ru' }
           foreach ($f in 'setup.html', 'setup.css', 'setup.js') { $null = iwr "http://127.0.0.1:47800/$f" -UseBasicParsing }
           if (-not (Test-Path "$env:ProgramFiles\vpn-bypass\extension\manifest.json")) { throw 'no extension' }
           if (-not (Test-Path (Join-Path ([Environment]::GetFolderPath('Desktop')) 'VPN*.url'))) { throw 'no shortcut' }

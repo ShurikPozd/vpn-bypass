@@ -74,17 +74,20 @@ exit $code
     $lnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'VPN обход.url'
     [IO.File]::WriteAllText($lnk, "[InternetShortcut]`r`nURL=$api/`r`nIconFile=$dest\extension\icons\vpn.ico`r`nIconIndex=0`r`n", [Text.Encoding]::ASCII)
 
-    Write-Host "`n2/3 Включаю набор ""Все российские сайты""" -ForegroundColor Green
+    Write-Host "`n2/3 Включаю российские сайты мимо VPN" -ForegroundColor Green
     # только для нового списка: если человек уже настроил его сам, ничего не добавляем
     try {
         if (@((Invoke-RestMethod "$api/api/list" -Headers $h -TimeoutSec 30).entries | Where-Object { $_ }).Count) {
             Write-Host 'Список уже есть, оставляю как был.'
         } else {
-            $null = Invoke-RestMethod "$api/api/add" -Method Post -Headers $h -ContentType 'application/json' -Body '{"host":"set:rugeo"}' -TimeoutSec 180
-            Write-Host 'Готово: российские сайты пойдут мимо VPN.'
+            # rugeo - все IP России, ru - зарубежные серверы Яндекса, VK, банков и маркетплейсов
+            foreach ($s in 'rugeo', 'ru') {
+                $null = Invoke-RestMethod "$api/api/add" -Method Post -Headers $h -ContentType 'application/json' -Body "{""host"":""set:$s""}" -TimeoutSec 180
+            }
+            Write-Host 'Готово: российские сайты пойдут мимо VPN, остальные через VPN.'
         }
     } catch {
-        Write-Host "Пока не получилось: включите его кнопкой на странице $api/" -ForegroundColor Yellow
+        Write-Host "Получилось не всё: включите готовые наборы кнопками на странице $api/" -ForegroundColor Yellow
     }
 
     Write-Host "`n3/3 Осталось добавить кнопку в браузер" -ForegroundColor Green

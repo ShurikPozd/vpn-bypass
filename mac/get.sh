@@ -65,16 +65,20 @@ chmod -R u+rwX,go+rX,go-w "$dest"
 ROOT
   sudo bash "$DEST/mac/install.sh"
 
-  say "3/4 Включаю набор «Все российские сайты»"
+  say "3/4 Включаю российские сайты мимо VPN"
   # только для нового списка: если человек уже настроил его сам, ничего не добавляем
-  local list added
+  local list added s ok=1
   list="$(curl -s -m 10 -H 'X-Bypass: 1' $API/api/list | tr -d ' \n' || true)"
   if [[ "$list" == *'"entries":[]'* ]]; then
-    added="$(curl -s -m 180 -H 'X-Bypass: 1' -H 'Content-Type: application/json' -d '{"host":"set:rugeo"}' $API/api/add || true)"
-    if [[ "$added" == *'"entry"'* ]]; then
-      echo "Готово: российские сайты пойдут мимо VPN."
+    # rugeo - все IP России, ru - зарубежные серверы Яндекса, VK, банков и маркетплейсов
+    for s in rugeo ru; do
+      added="$(curl -s -m 180 -H 'X-Bypass: 1' -H 'Content-Type: application/json' -d "{\"host\":\"set:$s\"}" $API/api/add || true)"
+      [[ "$added" == *'"entry"'* ]] || ok=0
+    done
+    if [ $ok = 1 ]; then
+      echo "Готово: российские сайты пойдут мимо VPN, остальные через VPN."
     else
-      echo "Пока не получилось: включите его кнопкой на странице $API/"
+      echo "Получилось не всё: включите готовые наборы кнопками на странице $API/"
     fi
   else
     echo "Список уже есть, оставляю как был."
