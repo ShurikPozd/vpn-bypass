@@ -15,7 +15,8 @@
   background: var(--accent); color: var(--on-accent); font-weight: 700;
 }
 .steps h2 { margin: 0; font-size: 1.2em; line-height: 1.3; min-height: 1.83em; display: flex; align-items: center; flex-wrap: wrap; gap: 0 .3em; }
-.steps p { margin: .3em 0 0; color: var(--muted); }
+.steps p { margin: .3em 0 0; color: var(--muted); text-wrap: pretty; }
+.setup .sub { text-wrap: pretty; }
 .nowrap { white-space: nowrap; }
 .copy { display: flex; align-items: center; flex-wrap: wrap; gap: .6em; margin-top: .8em; }
 .copy code {
@@ -23,11 +24,29 @@
   font-family: "Cascadia Mono", Consolas, Menlo, monospace; font-size: .95em; overflow-wrap: anywhere; user-select: all;
 }
 .steps details { margin-top: .8em; }
-.steps summary { cursor: pointer; }
+.steps summary { cursor: pointer; display: inline-flex; align-items: center; gap: .35em; list-style: none; border-radius: 6px; }
+.steps summary::-webkit-details-marker { display: none; }
+.steps summary:hover { color: var(--accent-ink); }
+.steps summary:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 4px; }
+.chev { width: 1em; height: 1em; transition: transform .3s; }
+details[open] .chev { transform: rotate(180deg); }
+details { interpolate-size: allow-keywords; }
+details::details-content { height: 0; overflow: clip; overflow-clip-margin: 6px; opacity: 0; transition: height .3s, opacity .3s, content-visibility .3s allow-discrete; }
+details[open]::details-content { height: auto; opacity: 1; }
+kbd {
+  display: inline-block; min-width: 1.7em; padding: 0 .4em; text-align: center;
+  border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 6px;
+  background: var(--bg-3); color: var(--text); font: inherit; font-size: .9em; line-height: 1.5;
+}
+.btn kbd { background: var(--bg-2); }
+.copy .btn { min-width: 9.6em; }
 .after { text-align: center; color: var(--muted); text-wrap: balance; }
 #state.ok { color: var(--accent-ink); }
 #state.bad { color: var(--warn); }
 @media (max-width: 520px) {
   .steps > li { padding-left: clamp(14px, 1.6vw, 24px); }
   .steps > li::before { position: static; margin-bottom: .5em; }
+}
+@media (prefers-reduced-motion: reduce) {
+  details::details-content { transition: none; }
 }

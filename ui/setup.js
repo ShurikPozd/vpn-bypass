@@ -3,7 +3,7 @@
 const $ = (id) => document.getElementById(id);
 
 async function api(path) {
-  const r = await fetch(path, { headers: { 'X-Bypass': '1' } });
+  const r = await fetch(path, { headers: { 'X-Bypass': '1' }, signal: AbortSignal.timeout(12000) });
   if (!r.ok) throw new Error('Ошибка ' + r.status);
   return r.json();
 }
@@ -16,7 +16,7 @@ const DIRS = {
 const isMac = /Mac/.test(navigator.userAgent);
 $('dir').textContent = isMac ? DIRS.mac : DIRS.win;
 $('where').textContent = isMac ? 'Окно Finder с этой папкой уже открыто.' : 'Окно Проводника с этой папкой уже открыто.';
-if (isMac) $('alt').textContent = 'Нажмите «Загрузить распакованное», затем Cmd+Shift+G, вставьте путь и нажмите Enter:';
+if (isMac) $('alt').innerHTML = 'Нажмите «Загрузить распакованное», затем <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>G</kbd>, вставьте путь и нажмите <kbd>Enter</kbd>:';
 
 $('other').hidden = /Chrome\//.test(navigator.userAgent);
 
@@ -26,25 +26,34 @@ for (const b of document.querySelectorAll('[data-copy]')) {
     try {
       await navigator.clipboard.writeText(code.textContent);
       b.textContent = 'Скопировано';
-      setTimeout(() => { b.textContent = 'Скопировать'; }, 2000);
     } catch {
-      getSelection().selectAllChildren(code);   // буфер недоступен: выделяем, останется Ctrl+C / Cmd+C
+      getSelection().selectAllChildren(code);   // буфер недоступен: выделяем, останется нажать клавиши
+      b.innerHTML = isMac ? 'Нажмите <kbd>⌘</kbd> <kbd>C</kbd>' : 'Нажмите <kbd>Ctrl</kbd> <kbd>C</kbd>';
     }
+    clearTimeout(b.timer);
+    b.timer = setTimeout(() => { b.textContent = 'Скопировать'; }, 3000);
   };
 }
 
-async function refresh() {
+function state(text, good) {
   const s = $('state');
+  if (s.textContent !== text) s.textContent = text;
+  s.className = 'sub ' + (good ? 'ok' : 'bad');
+}
+let busy = false;
+async function refresh() {
+  if (busy) return;
+  busy = true;
   try {
     const d = await api('/api/list');
     const ru = d.entries.some((e) => e.target === 'set:rugeo');
     const vpn = d.zapret && d.zapret.vpn;
-    s.className = 'sub ' + (vpn ? 'ok' : 'bad');
-    s.textContent = (ru ? 'Российские сайты уже идут мимо VPN. ' : 'Помощник работает. ') +
-      (vpn ? 'VPN включён.' : 'VPN сейчас выключен, включите его как обычно.');
+    state((ru ? 'Российские сайты уже идут мимо VPN. ' : 'Помощник работает. ') +
+      (vpn ? 'VPN включён.' : 'VPN сейчас выключен, включите его как обычно.'), vpn);
   } catch {
-    s.className = 'sub bad';
-    s.textContent = 'Помощник не отвечает. Запустите команду установки ещё раз.';
+    state('Помощник не отвечает. Запустите команду установки ещё раз.', false);
+  } finally {
+    busy = false;
   }
 }
 refresh();

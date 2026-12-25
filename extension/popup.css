@@ -40,6 +40,11 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body { margin: 0; }
+/* тонкая скруглённая прокрутка без кнопок */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--line); border-radius: 999px; border: 2px solid var(--bg); }
+::-webkit-scrollbar-thumb:hover { background: var(--muted); }
 body {
   width: 380px;
   background: var(--bg);
@@ -60,13 +65,14 @@ button { font: inherit; color: inherit; }
 
 .block { padding: 16px; border-bottom: 1px solid var(--line); text-align: center; }
 .msg { font-size: 16px; font-weight: 600; }
-.hint { margin-top: 6px; color: var(--muted); font-size: 14px; word-break: break-all; }
-.host { font-size: 20px; font-weight: 600; word-break: break-all; }
+.hint { margin-top: 6px; color: var(--muted); font-size: 14px; text-wrap: balance; }
+#retry { margin-top: 14px; }
+.host { font-size: 20px; font-weight: 600; overflow-wrap: anywhere; text-wrap: balance; }
 .where {
   display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 4px 8px;
   margin-top: 6px; color: var(--muted); font-size: 14px;
 }
-.where .ip { font-family: "Cascadia Mono", Consolas, monospace; }
+.where .ip { font-family: "Cascadia Mono", Consolas, ui-monospace, Menlo, monospace; }
 .country { display: inline-flex; align-items: center; gap: 6px; color: var(--text); }
 .flag {
   width: 20px; height: 16px; flex: none; object-fit: cover;
@@ -84,7 +90,6 @@ button { font: inherit; color: inherit; }
   animation: spin .8s linear infinite;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } }
 .attr { margin-top: 8px; text-align: center; color: var(--muted); font-size: 12px; }
 .attr a { color: inherit; }
 .err { margin-top: 8px; color: var(--warn); font-size: 14px; }
@@ -106,15 +111,17 @@ button { font: inherit; color: inherit; }
   min-height: 40px; padding: 0 16px;
   border-radius: 999px; border: 1px solid var(--line);
   background: var(--bg-3); cursor: pointer; white-space: nowrap;
+  transition: background .15s, border-color .15s, transform .1s;
 }
-.btn:hover { border-color: var(--muted); }
+.btn:active:enabled { transform: scale(.97); }
+.btn:hover:enabled { border-color: var(--muted); }
 .btn:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 2px; }
 .btn:disabled { opacity: .55; cursor: default; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
-.btn.primary:hover { background: var(--accent-2); border-color: var(--accent-2); }
+.btn.primary:hover:enabled { background: var(--accent-2); border-color: var(--accent-2); }
 /* цвет кнопки = куда пойдёт сайт: зелёная - мимо VPN, оранжевая - через VPN */
 .btn.vpn { background: var(--vpn); border-color: var(--vpn); color: var(--on-vpn); font-weight: 600; }
-.btn.vpn:hover { background: var(--vpn-2); border-color: var(--vpn-2); }
+.btn.vpn:hover:enabled { background: var(--vpn-2); border-color: var(--vpn-2); }
 .btn.vpn .ic-direct, .btn.primary .ic-vpn { display: none; }
 .btn.danger { color: var(--danger); }
 .btn.ghost { background: transparent; }
@@ -130,12 +137,17 @@ button { font: inherit; color: inherit; }
 .others { display: grid; gap: 6px; }
 .other {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px;
-  padding: 6px 6px 6px 12px; border-radius: 12px; background: var(--bg-2); border: 1px solid var(--line); text-align: left;
+  padding: 8px 12px; border-radius: 12px; background: var(--bg-2); border: 1px solid var(--line); text-align: left;
 }
-.other .name { font-size: 14px; word-break: break-all; }
+.other .name { font-size: 14px; overflow-wrap: anywhere; text-wrap: balance; }
 .other .why { font-size: 12px; color: var(--warn); }
 .other .why.muted { color: var(--muted); }
 .others-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .others-head .sub { margin-bottom: 0; }
 
 .foot { padding: 12px 16px; }
+#openList[hidden] + .attr { margin-top: 0; }
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
+  .btn:active:enabled { transform: none; }
+}

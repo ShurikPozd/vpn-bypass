@@ -3,27 +3,58 @@
 const $ = (id) => document.getElementById(id);
 const H = { 'X-Bypass': '1' };
 
+const NO_HELPER = 'Помощник не отвечает';
+// ждём ответа не дольше 12 секунд; добавление наборов и проверка сайта бывают дольше, их не обрываем
 async function api(path, body) {
+  const long = body || path.startsWith('/api/check');
   const opt = body
     ? { method: 'POST', headers: { ...H, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
     : { headers: H };
-  const r = await fetch(path, opt);
+  if (!long) opt.signal = AbortSignal.timeout(12000);
+  const slow = body && setTimeout(() => toast('Помощник ещё работает, подождите'), 12000);
+  let r;
+  try {
+    r = await fetch(path, opt);
+  } catch {
+    throw new Error(NO_HELPER);
+  } finally {
+    clearTimeout(slow);
+  }
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.error || 'Ошибка ' + r.status);
   return data;
 }
 
+// 1 подсеть, 2 подсети, 5 подсетей
+function plural(n, one, few, many) {
+  const d = n % 10, h = n % 100;
+  const word = d === 1 && h !== 11 ? one : d >= 2 && d <= 4 && (h < 12 || h > 14) ? few : many;
+  return n.toLocaleString('ru-RU') + '\u00a0' + word;
+}
+const subnets = (n) => plural(n, 'подсеть', 'подсети', 'подсетей');
+// 2026-12-02 21:57 -> 02.12.2026, 21:57
+const when = (t) => String(t).replace(/^(\d{4})-(\d\d)-(\d\d)\s*/, '$3.$2.$1, ').replace(/, $/, '');
+
 let toastTimer = 0;
+let toastMs = 0;
+function hideToast() { clearTimeout(toastTimer); $('toast').hidden = true; }
+function armToast() { clearTimeout(toastTimer); toastTimer = setTimeout(hideToast, toastMs); }
 function toast(text, undo) {
   const t = $('toast');
   $('toastText').textContent = text;
   const b = $('toastUndo');
   b.hidden = !undo;
-  b.onclick = undo ? async () => { t.hidden = true; await undo(); } : null;
+  b.onclick = undo ? async () => { hideToast(); await undo(); } : null;
   t.hidden = false;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.hidden = true; }, undo ? 8000 : 3500);
+  toastMs = undo ? 8000 : Math.max(3500, text.length * 70);   // длинное сообщение видно дольше
+  armToast();
 }
+// пока на сообщение навели или стоят на его кнопке, оно не пропадает
+$('toast').onmouseenter = () => clearTimeout(toastTimer);
+$('toast').onmouseleave = armToast;
+$('toast').addEventListener('focusin', () => clearTimeout(toastTimer));
+$('toast').addEventListener('focusout', armToast);
+document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') hideToast(); });
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -32,74 +63,152 @@ function el(tag, cls, text) {
   return e;
 }
 
-// кнопка "Проверить": отвечает ли сайт и через что идёт, ответ пишется в строку под записью
-function checkButton(host, result) {
+// имя сайта переносится после точек, а не посреди слова
+function setHost(box, host) {
+  box.replaceChildren(...host.split(/(?<=\.)/).flatMap((part, i) => (i ? [document.createElement('wbr'), part] : [part])));
+}
+const isNet = (t) => /^\d{1,3}(\.\d{1,3}){3}(\/\d{1,2})?$/.test(t);
+const CHECK_ERRORS = {
+  Timeout: 'сайт не ответил за 8 секунд',
+  ConnectFailure: 'не удалось соединиться',
+  SecureChannelFailure: 'сбой защищённого соединения',
+  NameResolutionFailure: 'такого адреса нет',
+  'имя не находится в DNS': 'такого адреса нет',
+};
+const COUNTRY = new Intl.DisplayNames('ru', { type: 'region' });
+function countryName(code) { try { return COUNTRY.of(code); } catch { return code; } }
+
+// ответ на "Проверить": отвечает ли сайт и как идёт; подробности по адресам - в подсказке
+function checkText(c) {
+  const routes = c.routes || [];
+  const direct = routes.filter((r) => r.direct).length;
+  const via = !routes.length ? '' : direct === routes.length ? ' мимо VPN' : direct ? ' частично мимо VPN' : ' через VPN';
+  if (!c.ok) return 'Не отвечает' + via + ': ' + (CHECK_ERRORS[c.error] || 'соединение оборвалось');
+  return 'Отвечает' + via + ', ' + c.ms + ' мс';
+}
+
+// Строка списка. Живёт, пока сайт в списке: при обновлении данных меняется только содержимое,
+// поэтому ответ "Проверить", фокус и прокрутка остаются на месте.
+function makeRow(vpn) {
+  const row = el('div', 'row');
+  const head = el('div');
+  const name = el('div', 'name');
+  const note = el('div', 'note');
+  head.append(name, note);
+  const ips = el('div', 'ips');
+  const pill = el('span', 'pill');
+  const acts = el('div', 'acts');
+  const result = el('div', 'result');
+  result.hidden = true;
+  result.setAttribute('role', 'status');
   const chk = el('button', 'btn', 'Проверить');
   chk.type = 'button';
+  const del = el('button', 'btn danger', 'Убрать');
+  del.type = 'button';
+  acts.append(chk, del);
+  row.append(head, ips, pill, acts, result);
+
+  let e = null;
+  let json = '';
+  const title = () => (e.kind === 'set' ? e.title : e.target);
+
+  function addr(text, ip) {
+    const s = el('span', 'addr', text);
+    const code = e.geo && typeof e.geo === 'object' && e.geo[ip];
+    if (code) {
+      const cc = el('span', 'cc');
+      cc.title = countryName(code);
+      const flag = el('img', 'flag');
+      flag.alt = '';
+      flag.src = 'flags/' + code.toLowerCase() + '.svg';
+      flag.onerror = () => flag.remove();
+      cc.append(flag, code);
+      s.append(cc);
+    }
+    return s;
+  }
+  function update(next) {
+    const j = JSON.stringify(next);
+    if (j === json) return;
+    json = j;
+    e = next;
+    if (e.kind === 'set') name.textContent = e.title;
+    else setHost(name, e.target);
+    note.textContent = e.note || '';
+    note.hidden = !e.note;
+    const list = (Array.isArray(e.ips) ? e.ips : []).filter((x) => typeof x === 'string');
+    if (e.kind === 'set') {
+      ips.replaceChildren(el('span', 'addr kind', 'набор: ' + subnets(e.count)));
+      if (e.updated) ips.append(el('span', 'addr kind', 'обновлён ' + when(e.updated)));
+    } else if (list.length) ips.replaceChildren(...list.map((ip) => addr(ip, ip)));
+    else {
+      const one = addr(e.target.includes('/') ? 'вся подсеть' : 'один адрес', e.target.split('/')[0]);
+      one.classList.add('kind');
+      ips.replaceChildren(one);
+    }
+    const good = !vpn && e.active;
+    pill.className = 'pill ' + (good ? 'on' : 'off');
+    pill.textContent = vpn ? 'Через VPN' : good ? 'Работает' : 'Не работает';
+    chk.hidden = e.kind !== 'set' && isNet(e.target);
+  }
+
   chk.onclick = async () => {
     chk.disabled = true;
     result.hidden = false;
     result.className = 'result';
+    result.title = '';
     result.textContent = 'Проверяю...';
+    const slow = setTimeout(() => { result.textContent = 'Сайт долго не отвечает, жду ещё...'; }, 12000);
     try {
-      const c = await api('/api/check?host=' + encodeURIComponent(host));
-      const via = (c.routes || []).map((r) => r.ip + (r.direct ? ' мимо VPN' : ' через ' + (r.via || '?'))).join(', ');
+      const c = await api('/api/check?host=' + encodeURIComponent(e.kind === 'set' ? e.check : e.target));
       result.className = 'result ' + (c.ok ? 'ok' : 'bad');
-      result.textContent = (c.ok ? 'Отвечает' + (c.status ? ' (код ' + c.status + ')' : '') : 'Не отвечает: ' + (c.error || '')) +
-        ', ' + c.ms + ' мс' + (via ? '. ' + via : '');
+      result.textContent = checkText(c);
+      result.title = (c.routes || []).map((r) => r.ip + (r.direct ? ' мимо VPN' : ' через VPN')).join('\n');
     } catch (err) {
       result.className = 'result bad';
       result.textContent = err.message;
     } finally {
+      clearTimeout(slow);
       chk.disabled = false;
     }
   };
-  return chk;
-}
-
-// сайт "всегда через VPN": его адреса вырезаны из обхода, даже если входят в набор
-function vpnRow(x) {
-  const row = el('div', 'row');
-  const name = el('div');
-  name.append(el('div', 'name', x.target));
-  if (x.note) name.append(el('div', 'note', x.note));
-  const ips = el('div', 'ips');
-  for (const ip of x.ips || []) ips.append(el('span', 'addr', ip));
-  if (!(x.ips || []).length) ips.append(el('span', 'addr kind', x.target.includes('/') ? 'вся подсеть' : 'один адрес'));
-  const pill = el('span', 'pill off', 'через VPN');
-  const acts = el('div', 'acts');
-  const result = el('div', 'result');
-  result.hidden = true;
-  if (!/^\d{1,3}(\.\d{1,3}){3}(\/\d{1,2})?$/.test(x.target)) acts.append(checkButton(x.target, result));
-  const del = el('button', 'btn danger', 'Убрать');
-  del.type = 'button';
   del.onclick = async () => {
+    const gone = e;
+    const label = title();
+    const focused = document.activeElement === del;
+    const near = row.nextElementSibling || row.previousElementSibling;
     del.disabled = true;
     try {
-      render(await api('/api/remove', { host: x.target }));
-      toast('Убрано: ' + x.target, async () => {
+      render(await api('/api/remove', { host: gone.target }));
+      // с клавиатуры: фокус переходит на соседнюю строку, а не в начало страницы
+      if (focused) ((near && near.isConnected && near.querySelector('.btn.danger')) || $('addHost')).focus({ preventScroll: true });
+      toast('Убрано: ' + label, async () => {
         try {
-          render((await api('/api/exclude', { host: x.target, ips: x.ips || [], note: x.note || '' })).list);
-          toast('Вернул: ' + x.target);
+          const r = await api(vpn ? '/api/exclude' : '/api/add', { host: gone.target, note: gone.note || '', ips: gone.ips || [] });
+          render(r.list);
+          toast('Возвращено: ' + label);
         } catch (err) {
           toast(err.message);
         }
       });
     } catch (err) {
-      del.disabled = false;
       toast(err.message);
+    } finally {
+      del.disabled = false;
     }
   };
-  acts.append(del);
-  row.append(name, ips, pill, acts, result);
-  return row;
+  return { row, update };
 }
 
+const rows = new Map();   // ключ -> строка или заголовок группы
 function render(snap) {
+  lastJson = JSON.stringify(snap);
+  $('retry').hidden = true;
+  $('gw').className = 'sub';
   const gw = snap.gateway;
   $('gw').textContent = gw
-    ? 'Сайты из списка идут мимо VPN через ' + gw.nextHop + ' (' + gw.alias + ')'
-    : 'Не найдено обычное подключение к интернету, маршруты не прописаны';
+    ? 'Сайты из списка идут мимо VPN через роутер ' + gw.nextHop + ' (' + gw.alias + ')'
+    : 'Нет обычного подключения к интернету: сайты пока идут через VPN';
 
   const z = snap.zapret;
   $('zapret').hidden = !(z && z.auto);
@@ -110,105 +219,54 @@ function render(snap) {
 
   renderSets(snap.sets || []);
 
-  const list = $('list');
-  list.replaceChildren();
   // наборы первыми: в них тысячи адресов, а записи сайтов - дополнение к ним
   const all = snap.entries || [];
   const entries = [...all.filter((e) => e.kind === 'set'), ...all.filter((e) => e.kind !== 'set')];
   const viaVpn = snap.exclude || [];
   $('empty').hidden = entries.length + viaVpn.length > 0;
 
-  if (viaVpn.length) {
-    list.append(el('h2', 'group', 'Всегда через VPN'));
-    for (const x of viaVpn) list.append(vpnRow(x));
-    if (entries.length) list.append(el('h2', 'group', 'Мимо VPN'));
+  const want = [];
+  const take = (key, make) => {
+    if (!rows.has(key)) rows.set(key, make());
+    want.push(key);
+    return rows.get(key);
+  };
+  const group = (text) => take('group ' + text, () => ({ row: el('h2', 'group', text) }));
+  if (viaVpn.length) group('Всегда через VPN');
+  for (const x of viaVpn) take('vpn ' + x.target, () => makeRow(true)).update(x);
+  if (viaVpn.length && entries.length) group('Мимо VPN');
+  for (const e of entries) take('direct ' + e.target, () => makeRow(false)).update(e);
+
+  for (const [key, r] of rows) if (!want.includes(key)) { r.row.remove(); rows.delete(key); }
+  // переставляем только то, что стоит не на своём месте: перестановка сбивает фокус
+  let at = $('list').firstElementChild;
+  for (const key of want) {
+    const { row } = rows.get(key);
+    if (row === at) at = at.nextElementSibling;
+    else $('list').insertBefore(row, at);
   }
-
-  for (const e of entries) {
-    const row = el('div', 'row');
-
-    const isSet = e.kind === 'set';
-    const name = el('div');
-    name.append(el('div', 'name', isSet ? e.title : e.target));
-    if (e.note) name.append(el('div', 'note', e.note));
-
-    const ips = el('div', 'ips');
-    const ipList = Array.isArray(e.ips) ? e.ips.filter((x) => typeof x === 'string') : [];
-    const geo = e.geo && typeof e.geo === 'object' ? e.geo : {};
-    const withCc = (text, ip) => {
-      const s = el('span', 'addr', text);
-      if (geo[ip]) {
-        const cc = el('span', 'cc');
-        const flag = el('img', 'flag');
-        flag.alt = '';
-        flag.src = 'flags/' + geo[ip].toLowerCase() + '.svg';
-        flag.onerror = () => flag.remove();
-        cc.append(flag, geo[ip]);
-        s.append(cc);
-      }
-      return s;
-    };
-    if (isSet) {
-      ips.append(el('span', 'addr kind', 'набор: ' + e.count + ' подсетей'));
-      if (e.updated) ips.append(el('span', 'addr kind', 'обновлён ' + e.updated));
-    } else if (ipList.length) for (const ip of ipList) ips.append(withCc(ip, ip));
-    else {
-      const base = e.target.split('/')[0];
-      const kind = withCc(e.target.includes('/') ? 'вся подсеть' : 'один адрес', base);
-      kind.classList.add('kind');
-      ips.append(kind);
-    }
-
-    const pill = el('span', 'pill ' + (e.active ? 'on' : 'off'), e.active ? 'работает' : 'нет маршрута');
-
-    const acts = el('div', 'acts');
-    const isName = isSet || !/^\d{1,3}(\.\d{1,3}){3}(\/\d{1,2})?$/.test(e.target);
-    const checkHost = isSet ? e.check : e.target;
-    const result = el('div', 'result');
-    result.hidden = true;
-
-    if (isName) acts.append(checkButton(checkHost, result));
-
-    const del = el('button', 'btn danger', 'Убрать');
-    del.type = 'button';
-    del.onclick = async () => {
-      del.disabled = true;
-      try {
-        render(await api('/api/remove', { host: e.target }));
-        toast('Убрано: ' + e.target, async () => {
-          try {
-            const r = await api('/api/add', { host: e.target, note: e.note || '', ips: e.ips || [] });
-            render(r.list);
-            toast('Вернул: ' + e.target);
-          } catch (err) {
-            toast(err.message);
-          }
-        });
-      } catch (err) {
-        del.disabled = false;
-        toast(err.message);
-      }
-    };
-    acts.append(del);
-
-    row.append(name, ips, pill, acts, result);
-    list.append(row);
-  }
-
 }
 
 let lastJson = '';
 async function load() {
   try {
     const snap = await api('/api/list');
-    const json = JSON.stringify(snap);
-    if (json === lastJson) return;
-    lastJson = json;
-    render(snap);
+    if (JSON.stringify(snap) !== lastJson) render(snap);
   } catch (err) {
-    $('gw').textContent = 'Помощник не отвечает: ' + err.message;
+    lastJson = '';   // связь вернётся - нарисуем заново, даже если список прежний
+    $('gw').textContent = err.message;
+    $('gw').className = 'sub bad';
+    $('zapret').hidden = true;
+    $('retry').hidden = false;
   }
 }
+$('retry').onclick = async () => {
+  $('retry').disabled = true;
+  $('gw').className = 'sub';
+  $('gw').textContent = 'Подключаюсь к помощнику...';
+  await load();
+  $('retry').disabled = false;
+};
 
 $('addForm').addEventListener('submit', async (ev) => {
   ev.preventDefault();
@@ -230,32 +288,35 @@ $('addForm').addEventListener('submit', async (ev) => {
   }
 });
 
-load();
-setInterval(load, 30000);
-
 // готовые наборы подсетей
+let setsKey = '';
 function renderSets(sets) {
-  const box = $('sets');
-  const list = $('setList');
-  list.replaceChildren();
   const free = sets.filter((s) => !s.added);
-  box.hidden = free.length === 0;
-  for (const s of free) {
-    const b = el('button', 'btn', '+ ' + s.title);
-    b.type = 'button';
+  const key = JSON.stringify(free);
+  if (key === setsKey) return;
+  setsKey = key;
+  $('sets').hidden = free.length === 0;
+  $('setList').replaceChildren(...free.map((s) => {
+    const b = $('setTpl').content.firstElementChild.cloneNode(true);
+    const label = b.querySelector('span');
+    label.textContent = s.title;
     b.onclick = async () => {
       b.disabled = true;
-      b.textContent = 'Добавляю ' + s.title + '...';
+      label.textContent = 'Добавляю ' + s.title + '...';
       try {
         const r = await api('/api/add', { host: 'set:' + s.id });
         render(r.list);
-        toast('Добавлено: ' + s.title + ', ' + r.entry.count + ' подсетей');
+        toast('Добавлено: ' + s.title + ', ' + subnets(r.entry.count));
       } catch (err) {
-        b.disabled = false;
-        b.textContent = '+ ' + s.title;
         toast(err.message);
+      } finally {
+        b.disabled = false;
+        label.textContent = s.title;
       }
     };
-    list.append(b);
-  }
+    return b;
+  }));
 }
+
+load();
+setInterval(load, 30000);

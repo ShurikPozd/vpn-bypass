@@ -2,15 +2,18 @@
 // Общение с локальным помощником VPN-обхода (service.ps1 в папке программы).
 const BYPASS_API = 'http://127.0.0.1:47800';
 
+// обычный ответ приходит за доли секунды: 12 секунд тишины - помощник завис.
+// Добавление и проверка сайта бывают дольше, их не обрываем.
 async function bypassApi(path, body) {
   const opt = body
     ? { method: 'POST', headers: { 'X-Bypass': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
     : { headers: { 'X-Bypass': '1' } };
+  if (!body && !path.startsWith('/api/check')) opt.signal = AbortSignal.timeout(12000);
   let r;
   try {
     r = await fetch(BYPASS_API + path, opt);
   } catch {
-    const e = new Error('Помощник VPN-обхода не запущен');
+    const e = new Error('Помощник не отвечает');
     e.offline = true;
     throw e;
   }

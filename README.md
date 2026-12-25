@@ -41,7 +41,7 @@ VPN-клиент заворачивает весь трафик в туннел�
 
 ### Mac
 Нужен Google Chrome или Яндекс Браузер: в Safari расширение не ставится.
-1. Откройте программу «Терминал» (Cmd+пробел, наберите `Терминал`).
+1. Откройте программу «Терминал» (<kbd>⌘</kbd> <kbd>Пробел</kbd>, наберите `Терминал`).
 2. Вставьте строку и нажмите Enter:
    ```bash
    curl -fsSL https://raw.githubusercontent.com/ShurikPozd/vpn-bypass/main/mac/get.sh | bash

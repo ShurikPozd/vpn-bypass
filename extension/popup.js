@@ -9,6 +9,21 @@ function show(id) {
   for (const s of ['loading', 'offline', 'nopage', 'site', 'others']) $(s).hidden = s !== id;
 }
 const NEVER = NEVER_HOSTS;
+// имя сайта переносится после точек, а не посреди слова
+function setHost(box, name) {
+  box.replaceChildren(...String(name).split(/(?<=\.)/).flatMap((part, i) => (i ? [document.createElement('wbr'), part] : [part])));
+}
+// ошибки браузера и помощника простыми словами; сам код виден в подсказке
+function errText(code) {
+  const c = String(code || '');
+  if (/^HTTP (403|451)/.test(c)) return 'сайт не пускает';
+  if (/TIMED_OUT|Timeout/.test(c)) return 'сайт не ответил';
+  if (/SSL|QUIC|HTTP2|SecureChannel/.test(c)) return 'сбой защищённого соединения';
+  if (/RESET|CLOSED|ABORTED|EMPTY|Closed|Receive/.test(c)) return 'соединение оборвалось';
+  if (/DNS|NameResolution/.test(c)) return 'такого адреса нет';
+  if (/IPv6/.test(c)) return 'адрес только нового типа (IPv6)';
+  return 'не удалось соединиться';
+}
 // Другие адреса этой страницы, которые идут через VPN.
 // Если сам сайт уже мимо VPN - все его домены, что остались в VPN (из-за них сайт может
 // "видеть" VPN, как Ozon). Если сайт через VPN - только те, что не загрузились.
@@ -56,11 +71,11 @@ async function refresh() {
   try {
     status = await bypassApi('/api/status?host=' + encodeURIComponent(host) + (seen ? '&ip=' + encodeURIComponent(seen) : ''));
   } catch (e) {
-    if (e.offline) { show('offline'); return; }
+    if (e.offline) { show('offline'); $('openList').hidden = true; return; }
     throw e;
   }
   show('site');
-  $('host').textContent = host;
+  setHost($('host'), host);
   const on = status.covered;
   const pill = $('pill');
   pill.className = 'pill ' + (on ? 'on' : 'off');
@@ -97,8 +112,8 @@ async function refresh() {
   let noButton = false;
   if (status.denied) { note = 'Этот сайт всегда идёт через VPN'; noButton = true; }
   else if (status.excluded) note = status.excludedAs && status.excludedAs !== host ? 'Вы держите в VPN сайт ' + status.excludedAs : 'Вы держите этот сайт в VPN';
-  else if (!status.listed && status.ipv6only) { note = 'Обход работает только с IPv4-адресами'; noButton = true; }
-  else if (!status.listed && status.inSet) note = 'Входит в набор "' + status.inSet + '"';
+  else if (!status.listed && status.ipv6only) { note = 'Мимо VPN не пустить: у сайта адрес только нового типа (IPv6)'; noButton = true; }
+  else if (!status.listed && status.inSet) note = 'Входит в набор «' + status.inSet + '»';
   else if (!status.listed && status.covered) note = 'Мимо VPN из-за другой записи в списке (общий адрес)';
   $('setNote').textContent = note;
   $('setNote').hidden = !note;
@@ -126,7 +141,10 @@ async function refresh() {
 
   const main = tabState && tabState.hosts[host];
   $('mainErr').hidden = !(main && main.fail > 0 && main.ok === 0);
-  if (!$('mainErr').hidden) $('mainErr').textContent = 'Страница не загрузилась: ' + main.error;
+  if (!$('mainErr').hidden) {
+    $('mainErr').textContent = 'Страница не загрузилась: ' + errText(main.error);
+    $('mainErr').title = main.error || '';
+  }
 
   renderOthers(status.covered);
 }
@@ -164,10 +182,11 @@ async function renderOthers(mainCovered) {
     const text = document.createElement('div');
     const name = document.createElement('div');
     name.className = 'name';
-    name.textContent = h.name;
+    setHost(name, h.name);
     const why = document.createElement('div');
     why.className = 'why';
-    why.textContent = h.failing ? (h.error || 'ошибка соединения') : 'через VPN';
+    why.textContent = h.failing ? errText(h.error) : 'через VPN';
+    if (h.failing) why.title = h.error || '';
     if (!h.failing) why.className = 'why muted';
     text.append(name, why);
     const btn = document.createElement('button');
@@ -225,7 +244,7 @@ $('check').onclick = async () => {
     const via = (c.routes || []).some((r) => r.direct) ? 'мимо VPN' : 'через VPN';
     setResult(c.ok
       ? 'Отвечает ' + via + ', ' + c.ms + ' мс'
-      : 'Не отвечает ' + via + ' (' + (c.error || 'ошибка') + ')', c.ok ? 'ok' : 'bad');
+      : 'Не отвечает ' + via + ': ' + errText(c.error), c.ok ? 'ok' : 'bad');
   } catch (e) {
     setResult(e.message, 'bad');
   } finally {
@@ -240,20 +259,22 @@ $('openList').onclick = () => {
   window.close();
 };
 
-(async () => {
+async function init() {
+  show('loading');
+  for (const id of ['openList', 'pill', 'acts']) $(id).hidden = false;
   // ?tab=<id> - для проверки попапа, открытого обычной вкладкой
   const forced = Number(new URLSearchParams(location.search).get('tab'));
   [tab] = forced ? [await chrome.tabs.get(forced)] : await chrome.tabs.query({ active: true, currentWindow: true });
   // пока страница грузится (или висит), адрес лежит в pendingUrl, а url пустой или старый
   host = tab ? (hostOf(tab.pendingUrl) || hostOf(tab.url)) : null;
   // сразу показываем, какой сайт проверяем, пока помощник отвечает
-  if (host) $('loadHost').textContent = host;
+  if (host) setHost($('loadHost'), host);
   const r = await chrome.runtime.sendMessage({ type: 'tab', tabId: tab && tab.id });
   tabState = r && r.state;
   // запасной вариант: сайт, на который вкладка переходила (запомнил фон расширения)
   if (!host && tabState && tabState.main) {
     host = tabState.main;
-    $('loadHost').textContent = host;
+    setHost($('loadHost'), host);
   }
   if (!host) { show('nopage'); return; }
   try {
@@ -261,10 +282,12 @@ $('openList').onclick = () => {
     if (r && r.lastError) setResult(r.lastError, 'bad');
   } catch (e) {
     show('site');
-    $('host').textContent = host;
+    setHost($('host'), host);
     // статуса нет (адрес без точки вроде http://router, сбой помощника): нажимать нечего, только текст ошибки
     $('pill').hidden = true;
     $('acts').hidden = true;
     setResult(e.message, 'bad');
   }
-})();
+}
+$('retry').onclick = init;
+init();

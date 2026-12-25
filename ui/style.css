@@ -44,6 +44,12 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body { margin: 0; }
+html { background: var(--bg); scrollbar-gutter: stable; }
+/* тонкая скруглённая прокрутка без кнопок */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--line); border-radius: 999px; border: 2px solid var(--bg); }
+::-webkit-scrollbar-thumb:hover { background: var(--muted); }
 body {
   background: var(--bg);
   color: var(--text);
@@ -59,16 +65,17 @@ button, input { font: inherit; color: inherit; }
   min-height: 2.5em; padding: 0 1.15em;
   border-radius: 999px; border: 1px solid var(--line);
   background: var(--bg-3); cursor: pointer; white-space: nowrap;
-  transition: background .15s, border-color .15s;
+  transition: background .15s, border-color .15s, transform .1s;
 }
-.btn:hover { border-color: var(--muted); }
+.btn:hover:enabled { border-color: var(--muted); }
+.btn:active:enabled { transform: scale(.97); }
 .btn:focus-visible, input:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 2px; }
 .btn:disabled { opacity: .55; cursor: default; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
-.btn.primary:hover { background: var(--accent-2); border-color: var(--accent-2); }
+.btn.primary:hover:enabled { background: var(--accent-2); border-color: var(--accent-2); }
 /* цвет кнопки = куда пойдёт сайт: зелёная - мимо VPN, оранжевая - через VPN */
 .btn.vpn { background: var(--vpn); border-color: var(--vpn); color: var(--on-vpn); font-weight: 600; }
-.btn.vpn:hover { background: var(--vpn-2); border-color: var(--vpn-2); }
+.btn.vpn:hover:enabled { background: var(--vpn-2); border-color: var(--vpn-2); }
 .btn.danger { color: var(--danger); }
 .btn.ghost { background: transparent; }
 
@@ -89,6 +96,7 @@ button, input { font: inherit; color: inherit; }
 .head .logo { width: 2.4em; height: 2.4em; flex: none; }
 .head h1 { margin: 0; font-size: var(--fs-h1); line-height: 1.15; }
 .head .sub { color: var(--muted); font-size: var(--fs-small); margin-top: .15em; }
+.head .sub.bad { color: var(--warn); }
 .head .grow { flex: 1; min-width: 12em; }
 
 .add {
@@ -107,6 +115,7 @@ button, input { font: inherit; color: inherit; }
   margin: calc(-1 * clamp(4px, 1vw, 12px)) 0 clamp(16px, 2vw, 28px);
 }
 .sets-title { color: var(--muted); font-size: var(--fs-small); }
+.plus { width: 1em; height: 1em; }
 .sets-list { display: flex; flex-wrap: wrap; gap: .6em; justify-content: center; }
 .list { display: grid; gap: .7em; }
 .group { margin: .6em 0 0; font-size: calc(var(--fs) * 1.1); font-weight: 600; text-align: center; }
@@ -114,11 +123,12 @@ button, input { font: inherit; color: inherit; }
 .row {
   display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.6fr) 8em 15em; align-items: center; gap: .6em 1.2em;
   padding: clamp(12px, 1.2vw, 18px) clamp(14px, 1.5vw, 22px);
-  background: var(--bg-2); border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--bg-2); border: 1px solid var(--line); border-radius: var(--radius); transition: background .15s;
 }
-.row .name { font-weight: 600; word-break: break-all; }
-.row .note { color: var(--muted); font-size: var(--fs-small); }
-.row .ips { color: var(--muted); font-size: var(--fs-small); font-family: "Cascadia Mono", Consolas, monospace; display: flex; flex-wrap: wrap; gap: .2em 1em; }
+.row:hover { background: color-mix(in srgb, var(--bg-3) 40%, var(--bg-2)); }
+.row .name { font-weight: 600; overflow-wrap: anywhere; text-wrap: balance; }
+.row .note { color: var(--muted); font-size: var(--fs-small); overflow-wrap: anywhere; }
+.row .ips { color: var(--muted); font-size: var(--fs-small); font-family: "Cascadia Mono", Consolas, ui-monospace, Menlo, monospace; display: flex; flex-wrap: wrap; gap: .2em 1em; }
 .row .ips .addr { white-space: nowrap; display: inline-flex; align-items: center; gap: .45em; }
 .cc {
   display: inline-flex; align-items: center; gap: .4em; color: var(--text);
@@ -131,7 +141,7 @@ button, input { font: inherit; color: inherit; }
 }
 .attr { margin-top: 1.5em; text-align: center; color: var(--muted); font-size: var(--fs-small); }
 .attr a { color: inherit; }
-.row .ips .kind { font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+.row .ips .kind { font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; }
 .row .pill { justify-self: center; }
 .row .acts { display: flex; gap: .5em; justify-content: flex-end; }
 .row .result { grid-column: 1 / -1; font-size: var(--fs-small); padding: .6em .9em; border-radius: 10px; background: var(--bg-3); }
@@ -142,15 +152,18 @@ button, input { font: inherit; color: inherit; }
 
 .toast {
   position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
-  max-width: calc(100% - 32px); padding: .7em 1.3em; border-radius: 999px;
+  width: max-content; max-width: calc(100% - 32px); padding: .7em 1.3em; border-radius: 1.6em;
   background: var(--text); color: var(--bg); box-shadow: 0 6px 24px rgba(0,0,0,.25);
   display: flex; align-items: center; gap: 1em;
 }
 .toast .btn { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
 .btn.small { min-height: 2.2em; padding: 0 1em; font-size: var(--fs-small); }
 
-@media (max-width: 900px) {
+/* уже этой ширины подсказка "Заметка (необязательно)" не влезает рядом с кнопками */
+@media (max-width: 1150px) {
   .add { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+}
+@media (max-width: 900px) {
   .row { grid-template-columns: minmax(0, 1fr) auto; }
   .row .pill { justify-self: end; }
   .row .ips { grid-column: 1 / -1; grid-row: 2; }
@@ -159,4 +172,8 @@ button, input { font: inherit; color: inherit; }
 }
 @media (max-width: 520px) {
   .add { grid-template-columns: minmax(0, 1fr); }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+  .btn:active:enabled { transform: none; }
 }
