@@ -190,7 +190,8 @@ async function switchSearch(toVpn) {
   paintSearch(!toVpn, true);
   $('pill').className = 'pill wait';
   $('pill').textContent = 'Переключаю...';
-  $('setNote').hidden = true;
+  $('setNote').textContent = toVpn ? 'Результаты как в США' : 'Результаты для России';
+  $('setNote').hidden = false;   // строка на месте - кнопки не прыгают
   let error = '';
   try {
     const loaded = pageLoaded(tab.id);
