@@ -104,6 +104,13 @@ button { font: inherit; color: inherit; }
 .pill.off { background: var(--warn-soft); color: var(--warn); }
 
 .acts { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; margin-top: 14px; }
+/* переключатель из двух частей: закрашена та, что включена, цвет тот же, что у кнопок */
+.seg {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-top: 14px; padding: 4px;
+  border-radius: 999px; background: var(--bg-3); border: 1px solid var(--line);
+}
+.seg .btn:not(.primary, .vpn) { background: transparent; border-color: transparent; }
+.seg .btn:not(.primary, .vpn):hover:enabled { background: var(--bg-2); }
 .acts.single { grid-template-columns: minmax(0, 1fr); }
 .acts .btn { min-width: 0; }
 .btn {

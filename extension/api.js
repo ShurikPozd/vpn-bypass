@@ -69,6 +69,51 @@ async function sendToVpn(state, host, ips) {
   return r.exclude;
 }
 
+// ---------- поиск Google: российский или через VPN ----------
+// Российский - www.google.com: его адреса в обходе. Через VPN - та же страница на ipv4.google.com:
+// её адреса общие с другими службами Google и в обход не попадают, вход в аккаунт сохраняется.
+// Одного VPN мало: страну выдачи Google берёт из аккаунта, поэтому её называет ещё и параметр gl.
+const SEARCH_RU = 'www.google.com';
+const SEARCH_VPN = 'ipv4.google.com';
+const SEARCH_COUNTRY = 'us';
+const SEARCH_KEEP = ['q', 'udm', 'tbm', 'tbs', 'hl', 'lr', 'safe'];
+
+function isSearchPage(url) {
+  try {
+    const u = new URL(url);
+    return (u.hostname === SEARCH_RU || u.hostname === SEARCH_VPN) && ['/', '/search', '/webhp', '/imghp'].includes(u.pathname);
+  } catch {
+    return false;
+  }
+}
+// тот же запрос в другом поиске; служебные параметры прежней страницы не переносим
+function searchLink(url, toVpn) {
+  const from = new URL(url);
+  const to = new URL('https://' + (toVpn ? SEARCH_VPN : SEARCH_RU) + from.pathname);
+  for (const k of SEARCH_KEEP) if (from.searchParams.has(k)) to.searchParams.set(k, from.searchParams.get(k));
+  if (toVpn) to.searchParams.set('gl', SEARCH_COUNTRY);
+  return to.href;
+}
+// Поиск в обход - только отдельными IP. По имени www.google.com помощник и learnSubdomain
+// собрали бы адреса всех служб Google, общие с YouTube, а он напрямую не работает.
+async function addSearchDirect() {
+  const status = (h) => bypassApi('/api/status?host=' + h);
+  let s = await status(SEARCH_RU);
+  if (s.excluded && /^(www\.)?google\.com$/.test(s.excludedAs)) {
+    await bypassApi('/api/remove', { host: s.excludedAs });
+    s = await status(SEARCH_RU);
+  }
+  if (s.covered) return;
+  const youtube = (await status('www.youtube.com')).ips || [];
+  const ips = (s.ips || []).filter((ip) => !youtube.includes(ip));
+  if (!ips.length) throw new Error('Не удалось узнать адреса поиска Google');
+  for (const ip of ips) await bypassApi('/api/add', { host: ip, note: 'Поиск Google' });
+}
+async function openSearch(tab, toVpn) {
+  if (!toVpn) await addSearchDirect();
+  await chrome.tabs.update(tab.id, { url: searchLink(tab.pendingUrl || tab.url, toVpn) });
+}
+
 // Добавить сайт и всё, что ему нужно. Возвращает запись сайта и имена добавленных доменов.
 async function addSiteWithRelated(state, host, ips, note) {
   const rel = relatedHosts(state, host);

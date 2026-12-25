@@ -146,7 +146,41 @@ async function refresh() {
     $('mainErr').title = main.error || '';
   }
 
-  renderOthers(status.covered);
+  if (isSearchPage(pageUrl())) showSearch(status.covered && host !== SEARCH_VPN);
+  else renderOthers(status.covered);
+}
+
+const pageUrl = () => (tab && (tab.pendingUrl || tab.url)) || '';
+// Страница поиска Google: вместо кнопки обхода переключатель. Другие домены страницы не предлагаем:
+// они общие с YouTube.
+function showSearch(direct) {
+  setHost($('host'), 'Поиск Google');
+  $('acts').hidden = true;
+  $('others').hidden = true;
+  $('search').hidden = false;
+  for (const [id, on, cls] of [['searchRu', direct, 'primary'], ['searchVpn', !direct, 'vpn']]) {
+    const b = $(id);
+    b.className = on ? 'btn ' + cls : 'btn';
+    b.setAttribute('aria-pressed', String(on));
+    b.onclick = on ? null : () => switchSearch(id === 'searchVpn');
+  }
+  const abroad = new URL(pageUrl()).searchParams.get('gl') === SEARCH_COUNTRY;
+  $('setNote').textContent = abroad ? 'Результаты как в США' : 'Результаты для России';
+  $('setNote').hidden = !abroad && !direct;
+  // страна сервера Google рядом со страной выдачи только путает
+  $('where').hidden = true;
+}
+async function switchSearch(toVpn) {
+  const btns = [$('searchRu'), $('searchVpn')];
+  btns.forEach((b) => { b.disabled = true; });
+  setResult('');
+  try {
+    await openSearch(tab, toVpn);
+    window.close();
+  } catch (e) {
+    setResult(e.message, 'bad');
+    btns.forEach((b) => { b.disabled = false; });
+  }
 }
 
 async function addOthers(items, btns) {
@@ -154,7 +188,8 @@ async function addOthers(items, btns) {
   const done = [];
   for (const h of items) {
     try {
-      await bypassApi('/api/add', { host: h.name, ips: h.ips });
+      if (h.name === SEARCH_RU) await addSearchDirect();
+      else await bypassApi('/api/add', { host: h.name, ips: h.ips });
       await chrome.runtime.sendMessage({ type: 'forget', tabId: tab.id, host: h.name });
       tabState.hosts[h.name].fail = 0;
       done.push(h.name);

@@ -206,6 +206,10 @@ async function addTabHost(tab, toVpn) {
   await ready;
   const host = hostOf(tab.pendingUrl) || hostOf(tab.url) || (tabs[tab.id] && tabs[tab.id].main);
   if (!host) throw new Error('На этой странице добавлять нечего');
+  if (isSearchPage(tab.pendingUrl || tab.url)) {
+    await openSearch(tab, toVpn);
+    return { extra: [] };
+  }
   const t = tabs[tab.id];
   const ips = t && t.hosts[host] ? t.hosts[host].ips : [];
   const r = toVpn ? { extra: [], entry: await sendToVpn(t, host, ips) } : await addSiteWithRelated(t, host, ips);
@@ -225,7 +229,8 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     const h = hostOf(info.linkUrl);
     try {
       if (!h) throw new Error('В этой ссылке нет сайта');
-      await bypassApi(info.menuItemId === 'vpn-link' ? '/api/exclude' : '/api/add', { host: h });
+      if (h === SEARCH_RU && info.menuItemId === 'bypass-link') await addSearchDirect();
+      else await bypassApi(info.menuItemId === 'vpn-link' ? '/api/exclude' : '/api/add', { host: h });
       listedAt = 0;
       if (tab) flash(tab.id, '✓', '#a0f923');
     } catch (e) {
