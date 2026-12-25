@@ -104,10 +104,14 @@ async function addSearchDirect() {
     s = await status(SEARCH_RU);
   }
   if (s.covered) return;
+  if (!(s.ips || []).length) throw new Error('Не удалось узнать адреса поиска Google');
+  // добавляем только те адреса, что ещё идут через VPN: каждое добавление на Mac - около секунды
+  const cov = await bypassApi('/api/covered?ips=' + encodeURIComponent(s.ips.join(',')));
   const youtube = (await status('www.youtube.com')).ips || [];
-  const ips = (s.ips || []).filter((ip) => !youtube.includes(ip));
-  if (!ips.length) throw new Error('Не удалось узнать адреса поиска Google');
-  for (const ip of ips) await bypassApi('/api/add', { host: ip, note: 'Поиск Google' });
+  const shared = s.ips.some((ip) => !cov[ip] && youtube.includes(ip));
+  for (const ip of s.ips) if (!cov[ip] && !youtube.includes(ip)) await bypassApi('/api/add', { host: ip, note: 'Поиск Google' });
+  if (shared) throw new Error('У поиска сейчас общий адрес с YouTube, мимо VPN его не пустить');
+  if (!(await status(SEARCH_RU)).covered) throw new Error('Поиск пока идёт через VPN. Попробуйте ещё раз.');
 }
 async function openSearch(tab, toVpn) {
   if (!toVpn) await addSearchDirect();

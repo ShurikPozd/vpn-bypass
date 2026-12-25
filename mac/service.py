@@ -589,7 +589,11 @@ def add_target(target, extra_ips, note):
     for x in list(EXCLUDE):
         if x['target'] == target:
             EXCLUDE.remove(x)
-        elif is_net or RE_NET.match(x['target']):
+        elif is_net:
+            # адрес добавили в обход явно: у сайта "всегда через VPN" его забираем
+            if not RE_NET.match(x['target']):
+                x['ips'] = [ip for ip in x['ips'] if ip != target]
+        elif RE_NET.match(x['target']):
             continue
         elif site_base(x['target']) == site_base(target):
             EXCLUDE.remove(x)
@@ -640,7 +644,10 @@ def add_learned(target, new_ips, to_vpn):
     if not x or RE_NET.match(target):
         return False
     new = [ip for ip in dict.fromkeys(new_ips) if is_public(ip) and ip not in x['ips']
-           and (to_vpn or (ip not in DENY_IPS and ip not in SHARED_IPS))]
+           and (to_vpn or (ip not in DENY_IPS and ip not in SHARED_IPS))
+           # Chrome шлёт запросы YouTube и по открытому соединению поиска Google: адрес, который
+           # добавлен в обход явно, из-за этого в VPN не возвращаем
+           and not (to_vpn and find_entry(ip))]
     if new:
         x['ips'] = (x['ips'] + new)[-MAX_IPS:]
         save_data()

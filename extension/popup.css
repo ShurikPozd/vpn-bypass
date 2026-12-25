@@ -101,6 +101,7 @@ button { font: inherit; color: inherit; }
 }
 .pill::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
 .pill.on { background: var(--accent-soft); color: var(--accent-ink); }
+.pill.wait { background: var(--bg-3); color: var(--muted); }
 .pill.off { background: var(--warn-soft); color: var(--warn); }
 
 .acts { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; margin-top: 14px; }
@@ -111,6 +112,10 @@ button { font: inherit; color: inherit; }
 }
 .seg .btn:not(.primary, .vpn) { background: transparent; border-color: transparent; }
 .seg .btn:not(.primary, .vpn):hover:enabled { background: var(--bg-2); }
+/* пока поиск переключается: в нажатой половине кружок, обе не нажимаются */
+.seg .spinner { display: none; width: 16px; height: 16px; border-color: color-mix(in srgb, currentColor 30%, transparent); border-top-color: currentColor; }
+.seg.busy .primary .spinner, .seg.busy .vpn .spinner { display: block; }
+.seg.busy .btn { pointer-events: none; }
 .acts.single { grid-template-columns: minmax(0, 1fr); }
 .acts .btn { min-width: 0; }
 .btn {

@@ -158,29 +158,53 @@ function showSearch(direct) {
   $('acts').hidden = true;
   $('others').hidden = true;
   $('search').hidden = false;
-  for (const [id, on, cls] of [['searchRu', direct, 'primary'], ['searchVpn', !direct, 'vpn']]) {
-    const b = $(id);
-    b.className = on ? 'btn ' + cls : 'btn';
-    b.setAttribute('aria-pressed', String(on));
-    b.onclick = on ? null : () => switchSearch(id === 'searchVpn');
-  }
+  paintSearch(direct, false);
   const abroad = new URL(pageUrl()).searchParams.get('gl') === SEARCH_COUNTRY;
   $('setNote').textContent = abroad ? 'Результаты как в США' : 'Результаты для России';
   $('setNote').hidden = !abroad && !direct;
   // страна сервера Google рядом со страной выдачи только путает
   $('where').hidden = true;
 }
-async function switchSearch(toVpn) {
-  const btns = [$('searchRu'), $('searchVpn')];
-  btns.forEach((b) => { b.disabled = true; });
-  setResult('');
-  try {
-    await openSearch(tab, toVpn);
-    window.close();
-  } catch (e) {
-    setResult(e.message, 'bad');
-    btns.forEach((b) => { b.disabled = false; });
+function paintSearch(direct, busy) {
+  $('search').classList.toggle('busy', busy);
+  for (const [id, on, cls] of [['searchRu', direct, 'primary'], ['searchVpn', !direct, 'vpn']]) {
+    const b = $(id);
+    b.className = on ? 'btn ' + cls : 'btn';
+    b.setAttribute('aria-pressed', String(on));
+    b.onclick = on || busy ? null : () => switchSearch(id === 'searchVpn');
   }
+}
+// страница открылась (или прошло 15 секунд: дальше ждать нет смысла)
+function pageLoaded(tabId) {
+  return new Promise((resolve) => {
+    const done = () => { clearTimeout(timer); chrome.tabs.onUpdated.removeListener(onUpdate); resolve(); };
+    const onUpdate = (id, info) => { if (id === tabId && info.status === 'complete') done(); };
+    const timer = setTimeout(done, 15000);
+    chrome.tabs.onUpdated.addListener(onUpdate);
+  });
+}
+// Нажатая половина закрашивается сразу, окошко остаётся открытым и после загрузки показывает,
+// как поиск идёт на самом деле.
+async function switchSearch(toVpn) {
+  setResult('');
+  paintSearch(!toVpn, true);
+  $('pill').className = 'pill wait';
+  $('pill').textContent = 'Переключаю...';
+  $('setNote').hidden = true;
+  let error = '';
+  try {
+    const loaded = pageLoaded(tab.id);
+    await openSearch(tab, toVpn);
+    await loaded;
+    tab = await chrome.tabs.get(tab.id);
+    host = hostOf(tab.pendingUrl) || hostOf(tab.url) || host;
+    const r = await chrome.runtime.sendMessage({ type: 'tab', tabId: tab.id });
+    tabState = r && r.state;
+  } catch (e) {
+    error = e.message;
+  }
+  try { await refresh(); } catch (e) { error = error || e.message; }
+  if (error) setResult(error, 'bad');
 }
 
 async function addOthers(items, btns) {

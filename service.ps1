@@ -377,7 +377,12 @@ function Add-Target([string]$target, [string[]]$extraIps, [string]$note) {
     # сам сайт был "всегда через VPN" - раз добавляют, это снимается
     foreach ($x in @($script:Exclude)) {
         if ($x.target -eq $target) { $script:Exclude.Remove($x); continue }
-        if ($isNet -or (Test-IsNet $x.target)) { continue }
+        if ($isNet) {
+            # адрес добавили в обход явно: у сайта "всегда через VPN" его забираем
+            if (-not (Test-IsNet $x.target)) { $x.ips = @($x.ips | Where-Object { $_ -ne $target }) }
+            continue
+        }
+        if (Test-IsNet $x.target) { continue }
         $base = Get-SiteBase $x.target
         if ((Get-SiteBase $target) -eq $base) { $script:Exclude.Remove($x) }
         # поддомен сайта, который держат в VPN: сам сайт остаётся там, адреса поддомена отдаём в обход
@@ -425,7 +430,10 @@ function Add-Learned([string]$target, [string[]]$newIps, [bool]$toVpn) {
     $x = if ($toVpn) { Find-Exclude $target } else { Find-Entry $target }
     if (-not $x -or $target -like 'set:*' -or (Test-IsNet $target)) { return $false }
     $new = @($newIps | Where-Object { $_ -and (Test-PublicIp $_) -and ($x.ips -notcontains $_) -and
-        ($toVpn -or (($script:DenyIps -notcontains $_) -and ($SharedIps -notcontains $_))) } | Select-Object -Unique)
+        ($toVpn -or (($script:DenyIps -notcontains $_) -and ($SharedIps -notcontains $_))) -and
+        # Chrome шлёт запросы YouTube и по открытому соединению поиска Google: адрес, который
+        # добавлен в обход явно, из-за этого в VPN не возвращаем
+        -not ($toVpn -and (Find-Entry $_)) } | Select-Object -Unique)
     if (-not $new.Count) { return $true }
     $x.ips = Join-Ips $x.ips $new
     Save-Data
