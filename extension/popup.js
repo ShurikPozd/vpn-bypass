@@ -25,12 +25,13 @@ function errText(code) {
   return 'не удалось соединиться';
 }
 // Другие адреса этой страницы, которые идут через VPN.
-// Если сам сайт уже мимо VPN - все его домены, что остались в VPN (из-за них сайт может
-// "видеть" VPN, как Ozon). Если сайт через VPN - только те, что не загрузились.
+// Те, что не загрузились, а если сам сайт уже мимо VPN, то и его собственные домены (из-за них
+// сайт может "видеть" VPN, как Ozon). Чужие домены, которые грузятся, не предлагаем: это реклама,
+// счётчики и службы Google, им место в VPN.
 async function otherHosts(mainCovered) {
   if (!tabState) return [];
   const all = Object.entries(tabState.hosts)
-    .filter(([name]) => name !== host && !NEVER.test(name))
+    .filter(([name]) => name !== host && !NEVER.test(name) && !KEEP_IN_VPN.test(name))
     .map(([name, h]) => ({ name, ...h, failing: h.fail > 0 && h.ok === 0 }));
   const ips = [...new Set(all.flatMap((h) => h.ips))];
   let cov = {};
@@ -39,7 +40,7 @@ async function otherHosts(mainCovered) {
   }
   return all
     .filter((h) => (h.ips.length ? h.ips.some((ip) => !cov[ip]) : h.failing))
-    .filter((h) => mainCovered || h.failing)
+    .filter((h) => h.failing || (mainCovered && sameBrand(h.name, host)))
     .sort((a, b) => (b.failing - a.failing) || ((b.ok + b.fail) - (a.ok + a.fail)))
     .slice(0, 8);
 }
@@ -111,6 +112,8 @@ async function refresh() {
   let note = '';
   let noButton = false;
   if (status.denied) { note = 'Этот сайт всегда идёт через VPN'; noButton = true; }
+  // Google и YouTube: нажимать нечего, иначе YouTube перестал бы открываться
+  else if (status.locked) { note = on ? 'Общий адрес с поиском Google, он идёт мимо VPN' : status.locked; noButton = true; }
   else if (status.excluded) note = status.excludedAs && status.excludedAs !== host ? 'Вы держите в VPN сайт ' + status.excludedAs : 'Вы держите этот сайт в VPN';
   else if (!status.listed && status.ipv6only) { note = 'Мимо VPN не пустить: у сайта адрес только нового типа (IPv6)'; noButton = true; }
   else if (!status.listed && status.inSet) note = 'Входит в набор «' + status.inSet + '»';
@@ -210,19 +213,26 @@ async function switchSearch(toVpn) {
 
 async function addOthers(items, btns) {
   btns.forEach((b) => { b.disabled = true; });
+  setResult('Добавляю и проверяю...');
   const done = [];
+  const kept = [];
+  let error = '';
   for (const h of items) {
     try {
       if (h.name === SEARCH_RU) await addSearchDirect();
-      else await bypassApi('/api/add', { host: h.name, ips: h.ips });
+      else {
+        const r = await bypassApi('/api/add', { host: h.name, ips: h.ips, note: withNote(host), verify: true });
+        if (r.undone) { kept.push(h.name); continue; }
+      }
       await chrome.runtime.sendMessage({ type: 'forget', tabId: tab.id, host: h.name });
       tabState.hosts[h.name].fail = 0;
       done.push(h.name);
     } catch (e) {
-      setResult(h.name + ': ' + e.message, 'bad');
+      error = h.name + ': ' + e.message;
     }
   }
-  if (done.length) setResult('Добавлено: ' + done.join(', ') + '. Обновите страницу.', 'ok', true);
+  const text = [done.length && 'Добавлено: ' + done.join(', ') + '. Обновите страницу.', kept.length && keptText(kept), error].filter(Boolean).join(' ');
+  setResult(text, done.length ? 'ok' : 'bad', done.length > 0);
   renderOthers(lastCovered);
 }
 
@@ -262,14 +272,16 @@ async function renderOthers(mainCovered) {
 $('toggle').onclick = async () => {
   const t = $('toggle');
   t.disabled = true;
-  setResult('');
+  setResult({ add: 'Добавляю и проверяю...', back: 'Возвращаю и проверяю...' }[t.dataset.mode] || 'Секунду...');
   try {
     const ips = tabState && tabState.hosts[host] ? tabState.hosts[host].ips : [];
     if (t.dataset.mode === 'remove') {
       await bypassApi('/api/remove', { host });
-      setResult('Убрано из обхода', 'ok');
+      const gone = await removeCompanions(host);
+      setResult('Убрано из обхода' + (gone.length ? ' вместе с ' + gone.join(', ') : ''), 'ok');
     } else if (t.dataset.mode === 'exclude') {
       await sendToVpn(tabState, host, ips);
+      await removeCompanions(host);
       setResult('Готово: сайт всегда идёт через VPN', 'ok');
     } else if (t.dataset.mode === 'back') {
       // снимаем "всегда через VPN"; если набора для сайта нет - добавляем его в обход записью
@@ -289,6 +301,7 @@ $('toggle').onclick = async () => {
     chrome.tabs.reload(tab.id, { bypassCache: true });
     await refresh();
   } catch (e) {
+    await refresh().catch(() => {});   // показать, как сайт идёт на самом деле
     setResult(e.message, 'bad');
   } finally {
     t.disabled = false;

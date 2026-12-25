@@ -36,9 +36,20 @@ function hostOf(url) {
 // Адреса, которые никогда не пускаем мимо VPN (через них работает Claude).
 const NEVER_HOSTS = /(^|\.)(anthropic\.com|claude\.ai|claude\.com)$/;
 
+// Службы Google и Telegram: вместе с чужим сайтом их в обход не берём и не предлагаем. Адреса Google
+// общие с YouTube, а YouTube и Telegram напрямую не работают.
+const KEEP_IN_VPN = /(^|\.)(google(\.com?)?\.[a-z]{2,3}|gstatic\.com|googleapis\.com|googleusercontent\.com|ggpht\.com|googletagmanager\.com|google-analytics\.com|googleadservices\.com|googlesyndication\.com|doubleclick\.net|recaptcha\.net|youtube\.com|youtube-nocookie\.com|ytimg\.com|googlevideo\.com|telegram\.org|t\.me)$/;
+
 // "Сайт" домена: последние две части имени (img.ozon.ru -> ozon.ru).
 function siteOf(h) {
   return String(h || '').replace(/^www\./, '').split('.').slice(-2).join('.');
+}
+
+// Свой домен сайта, пусть и в другой зоне: static.aviasales.com для www.aviasales.ru
+function sameBrand(a, b) {
+  const x = siteOf(a).split('.')[0];
+  const y = siteOf(b).split('.')[0];
+  return x === y || (Math.min(x.length, y.length) >= 4 && (x.startsWith(y) || y.startsWith(x)));
 }
 
 // Что добавить в обход вместе с сайтом: адреса его поддоменов (идут в ту же запись)
@@ -49,7 +60,7 @@ function relatedHosts(state, host) {
   const other = [];
   if (!state || !state.hosts) return { sameIps, other };
   for (const [name, h] of Object.entries(state.hosts)) {
-    if (name === host || NEVER_HOSTS.test(name)) continue;
+    if (name === host || NEVER_HOSTS.test(name) || (KEEP_IN_VPN.test(name) && siteOf(name) !== siteOf(host))) continue;
     const failing = h.fail > 0 && h.ok === 0;
     if (siteOf(name) === siteOf(host) && h.ips.length) sameIps.push(...h.ips);
     else if (failing) other.push({ name, ips: h.ips });
@@ -118,16 +129,30 @@ async function openSearch(tab, toVpn) {
   await chrome.tabs.update(tab.id, { url: searchLink(tab.pendingUrl || tab.url, toVpn) });
 }
 
+const keptText = (names) => 'Без VPN не ' + (names.length > 1 ? 'открываются' : 'открывается') + ': ' + names.join(', ') + '. Оставлено через VPN.';
+
+// Домены, добавленные вместе с сайтом, помечены заметкой: видно, откуда они в списке,
+// и вместе с сайтом они убираются.
+const withNote = (host) => 'вместе с ' + host;
+async function removeCompanions(host) {
+  const { entries = [] } = await bypassApi('/api/list');
+  const gone = entries.filter((e) => e.note === withNote(host)).map((e) => e.target);
+  for (const h of gone) await bypassApi('/api/remove', { host: h });
+  return gone;
+}
+
 // Добавить сайт и всё, что ему нужно. Возвращает запись сайта и имена добавленных доменов.
-async function addSiteWithRelated(state, host, ips, note) {
+// verify: помощник сам проверяет, открывается ли сайт напрямую, и если нет - возвращает его в VPN.
+async function addSiteWithRelated(state, host, ips, note, verify = true) {
   const rel = relatedHosts(state, host);
-  const r = await bypassApi('/api/add', { host, ips: [...new Set([...(ips || []), ...rel.sameIps])], note });
+  const r = await bypassApi('/api/add', { host, ips: [...new Set([...(ips || []), ...rel.sameIps])], note, verify });
+  if (r.undone) throw new Error(keptText([host]));
   const extra = [];
   for (const h of rel.other) {
     try {
       // soft: домены, которые вы сами держите в VPN, помощник пропустит
-      const x = await bypassApi('/api/add', { host: h.name, ips: h.ips, soft: true });
-      if (!x.skipped) extra.push(h.name);
+      const x = await bypassApi('/api/add', { host: h.name, ips: h.ips, soft: true, note: withNote(host), verify });
+      if (!x.skipped && !x.undone) extra.push(h.name);
     } catch {
       // этот домен добавить нельзя (только IPv6, общий адрес) - не мешает остальным
     }

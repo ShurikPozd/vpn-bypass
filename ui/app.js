@@ -275,9 +275,12 @@ $('addForm').addEventListener('submit', async (ev) => {
   const toVpn = ev.submitter && ev.submitter.value === 'vpn';
   const btns = [...ev.target.querySelectorAll('button')];
   btns.forEach((b) => { b.disabled = true; });
+  toast(toVpn ? 'Добавляю...' : 'Добавляю и проверяю...');
   try {
-    const r = await api(toVpn ? '/api/exclude' : '/api/add', { host, note: $('addNote').value.trim() });
+    // verify: не открывается напрямую - помощник сам вернёт сайт в VPN
+    const r = await api(toVpn ? '/api/exclude' : '/api/add', { host, note: $('addNote').value.trim(), verify: true });
     render(r.list);
+    if (r.undone) { toast('Без VPN не открывается: ' + r.host + '. Оставлено через VPN.'); return; }
     $('addHost').value = '';
     $('addNote').value = '';
     toast(toVpn ? 'Всегда через VPN: ' + r.exclude.target : 'Добавлено: ' + r.entry.target);
@@ -302,11 +305,12 @@ function renderSets(sets) {
     label.textContent = s.title;
     b.onclick = async () => {
       b.disabled = true;
-      label.textContent = 'Добавляю ' + s.title + '...';
+      label.textContent = 'Проверяю ' + s.title + '...';
       try {
-        const r = await api('/api/add', { host: 'set:' + s.id });
+        const r = await api('/api/add', { host: 'set:' + s.id, verify: true });
         render(r.list);
-        toast('Добавлено: ' + s.title + ', ' + subnets(r.entry.count));
+        if (r.undone) toast('Без VPN не открывается: ' + s.title + '. Оставлено через VPN.');
+        else toast('Добавлено: ' + s.title + ', ' + subnets(r.entry.count));
       } catch (err) {
         toast(err.message);
       } finally {

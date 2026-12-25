@@ -168,6 +168,14 @@ function Find-ExcludeSite([string]$h) {
     }
     return $best
 }
+# Имена Google в обход не берём: их адреса общие с YouTube, а он напрямую не открывается.
+# Набор "YouTube и Google" в списке значит, что YouTube работает и без VPN (например, с zapret).
+$GoogleRe = '(^|\.)(google(\.com?)?\.[a-z]{2,3}|gstatic\.com|googleapis\.com|googleusercontent\.com|ggpht\.com|googletagmanager\.com|google-analytics\.com|googleadservices\.com|googlesyndication\.com|doubleclick\.net|recaptcha\.net|youtube\.com|youtube-nocookie\.com|youtu\.be|ytimg\.com|googlevideo\.com)$'
+function Get-LockReason([string]$h) {
+    if ((Test-IsNet $h) -or $h -notmatch $GoogleRe -or (Find-Entry 'set:youtube') -or (Find-Entry $h)) { return $null }
+    if ($h -match 'youtu|ytimg|googlevideo') { return 'YouTube напрямую не открывается, поэтому всегда идёт через VPN' }
+    return 'Адреса Google общие с YouTube, а он напрямую не открывается. Поэтому Google остаётся в VPN'
+}
 function Save-Data {
     $obj = [ordered]@{ entries = @($script:Entries | ForEach-Object { $_ }); exclude = @($script:Exclude | ForEach-Object { $_ }) }
     $json = ConvertTo-Json $obj -Depth 6
@@ -342,6 +350,8 @@ function Join-Ips($old, $new) {
 }
 function Add-Target([string]$target, [string[]]$extraIps, [string]$note) {
     if (Test-DeniedHost $target) { throw "Адреса Claude/Anthropic в обход добавлять нельзя" }
+    $lock = Get-LockReason $target
+    if ($lock) { throw $lock }
     $isNet = $target -match '^\d{1,3}(\.\d{1,3}){3}(/\d{1,2})?$'
     if ($isNet) {
         $ipPart = $target.Split('/')[0]
@@ -393,6 +403,32 @@ function Add-Target([string]$target, [string[]]$extraIps, [string]$note) {
     Write-Log "Добавлено: $target ($(@($e.ips) -join ', '))"
     return $e
 }
+# Добавить и сразу проверить: не открывается напрямую, а через VPN открывается - возвращаем как было.
+# Так случайное нажатие не ломает то, что без VPN не работает. Не отвечает ни так, ни так - запись
+# остаётся: дело не в маршруте, решает пользователь.
+function Add-Verified([string]$target, [string[]]$extraIps, [string]$note) {
+    $isSet = $target -like 'set:*'
+    $add = { if ($isSet) { Add-Set $target.Substring(4) } else { Add-Target $target $extraIps $note } }
+    if ((Find-Entry $target) -or (Test-IsNet $target)) { return @{ entry = (& $add) } }
+    $before = @($script:Exclude | ForEach-Object { [ordered]@{ target = $_.target; note = $_.note; added = $_.added; ips = @($_.ips) } })
+    $e = & $add
+    $probe = if ($isSet) { $SetDefs[$target.Substring(4)].check } else { $target }
+    $c = Test-Site $probe 5000
+    # у набора сайт для проверки может держаться в VPN отдельно: тогда его ответ ничего не доказывает
+    if ($c.ok -and -not ($isSet -and @($c.routes | Where-Object { -not $_.direct }).Count)) { return @{ entry = $e } }
+    $script:Entries.Remove($e)
+    foreach ($b in $before) {
+        $x = Find-Exclude $b.target
+        if ($x) { $x.ips = @(@($x.ips) + @($b.ips) | Select-Object -Unique) } else { [void]$script:Exclude.Add($b) }
+    }
+    Save-Data
+    Sync-Routes
+    if ((Test-Site $probe 5000).ok) {
+        Write-Log "Напрямую не открывается, возвращено в VPN: $target"
+        return @{ undone = $true }
+    }
+    return @{ entry = (& $add) }
+}
 # Отправить сайт обратно в VPN, даже если его адрес в обходе из-за другой записи.
 function Add-Exclude([string]$target, [string[]]$extraIps, [string]$note) {
     $isNet = $target -match '^\d{1,3}(\.\d{1,3}){3}(/\d{1,2})?$'
@@ -404,6 +440,8 @@ function Add-Exclude([string]$target, [string[]]$extraIps, [string]$note) {
         }
     } else {
         $ips = @(@(Resolve-Site $target) + @($extraIps | Where-Object { $_ }) | Where-Object { Test-PublicIp $_ } | Select-Object -Unique)
+        # поиск Google добавлен отдельными адресами: карты или почта его из обхода не выбивают
+        if ($target -match $GoogleRe -and $target -notmatch '^(www\.)?google\.com$') { $ips = @($ips | Where-Object { -not (Find-Entry $_) }) }
     }
     $x = Find-Exclude $target
     if (-not $isNet -and -not $ips.Count -and -not $x) { throw "Не удалось узнать адрес $target" }
@@ -488,7 +526,7 @@ function Get-RouteKind([string]$ip) {
     if ($if -lt 0) { return [ordered]@{ ip = $ip; via = $null; direct = $false } }
     return [ordered]@{ ip = $ip; via = (Get-IfAlias $if); direct = [bool]($script:Gw -and $if -eq $script:Gw.IfIndex) }
 }
-function Test-Site([string]$h) {
+function Test-Site([string]$h, [int]$ms = 8000) {
     $ips = @(Resolve-Host $h)
     $res = [ordered]@{ host = $h; ok = $false; status = $null; ms = $null; error = $null; routes = @($ips | Select-Object -First 4 | ForEach-Object { Get-RouteKind $_ }) }
     if (-not $ips.Count) {
@@ -498,7 +536,8 @@ function Test-Site([string]$h) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     try {
         $req = [System.Net.HttpWebRequest]::Create("https://$h/")
-        $req.Method = 'GET'; $req.Timeout = 8000; $req.ReadWriteTimeout = 8000
+        $req.Method = 'GET'; $req.Timeout = $ms; $req.ReadWriteTimeout = $ms
+        $req.KeepAlive = $false   # каждая проверка - новое соединение: старое осталось бы на прежнем пути
         $req.AllowAutoRedirect = $false
         $req.UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131 Safari/537.36'
         $resp = $req.GetResponse()
@@ -531,7 +570,7 @@ function Get-HostStatus([string]$h, [string]$seenIp) {
     $x = Find-Exclude $h
     if (-not $x -and -not $e -and -not $covered) { $x = Find-ExcludeSite $h }
     return [ordered]@{ host = $h; listed = [bool]$e; covered = [bool]$covered; denied = (Test-DeniedHost $h); entry = $e; ips = $ips;
-                       excluded = [bool]$x; excludedAs = $(if ($x) { $x.target } else { $null });
+                       locked = (Get-LockReason $h); excluded = [bool]$x; excludedAs = $(if ($x) { $x.target } else { $null });
                        ip = $ip; geo = (Get-Geo $ip); direct = $direct; inSet = (Get-CoveringSet $ip); ipv6only = [bool]$only6 }
 }
 
@@ -1198,7 +1237,11 @@ function Invoke-Request($ctx) {
                 if ([string]$body.host -match '^set:([a-z]+)$') {
                     $sid = $Matches[1]
                     if ($path -eq '/api/remove') { Remove-Target "set:$sid"; Send-Json $ctx 200 (Get-Snapshot); return }
-                    $e = Add-Set $sid
+                    if ($body.verify) {
+                        $r = Add-Verified "set:$sid" @() ''
+                        if ($r.undone) { Send-Json $ctx 200 ([ordered]@{ undone = $true; list = (Get-Snapshot) }); return }
+                        $e = $r.entry
+                    } else { $e = Add-Set $sid }
                     Send-Json $ctx 200 ([ordered]@{ entry = [ordered]@{ target = $e.target; ips = @(); count = @(Get-EntryPrefixes $e).Count }; list = (Get-Snapshot) }); return
                 }
                 $t = Get-HostName ([string]$body.host)
@@ -1206,8 +1249,12 @@ function Invoke-Request($ctx) {
                 if ($path -eq '/api/remove') { Remove-Target $t; Send-Json $ctx 200 (Get-Snapshot); return }
                 # soft: добавление "заодно" с другим сайтом - то, что держат в VPN, не трогаем
                 if ($body.learn) { Send-Json $ctx 200 @{ learned = (Add-Learned $t @($body.ips | Where-Object { $_ -is [string] -and (Test-IPv4 $_) }) $false) }; return }
-                if ($body.soft -and ((Find-ExcludeSite $t) -or (Test-DeniedHost $t))) { Send-Json $ctx 200 ([ordered]@{ skipped = $true }); return }
-                $e = Add-Target $t @($body.ips) ([string]$body.note)
+                if ($body.soft -and ((Find-ExcludeSite $t) -or (Test-DeniedHost $t) -or (Get-LockReason $t))) { Send-Json $ctx 200 ([ordered]@{ skipped = $true }); return }
+                if ($body.verify) {
+                    $r = Add-Verified $t @($body.ips) ([string]$body.note)
+                    if ($r.undone) { Send-Json $ctx 200 ([ordered]@{ undone = $true; host = $t; list = (Get-Snapshot) }); return }
+                    $e = $r.entry
+                } else { $e = Add-Target $t @($body.ips) ([string]$body.note) }
                 Send-Json $ctx 200 ([ordered]@{ entry = $e; list = (Get-Snapshot) }); return
             }
             '^/api/' { Send-Json $ctx 404 @{ error = 'not found' }; return }

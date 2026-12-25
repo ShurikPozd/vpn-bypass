@@ -158,7 +158,7 @@ async function autoAdd(tabId, url, ip) {
     if (!s.geo || s.geo.code !== 'RU') return;
 
     await ready;
-    const r = await addSiteWithRelated(tabs[tabId], host, seen ? [seen] : [], AUTO_NOTE);
+    const r = await addSiteWithRelated(tabs[tabId], host, seen ? [seen] : [], AUTO_NOTE, false);   // проверка своя, ниже
     listedAt = 0;
     // перезагружаем сразу, а проверка идёт параллельно: так страница открывается быстрее
     chrome.tabs.reload(tabId, { bypassCache: true }).catch(() => {});
@@ -230,7 +230,10 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     try {
       if (!h) throw new Error('В этой ссылке нет сайта');
       if (h === SEARCH_RU && info.menuItemId === 'bypass-link') await addSearchDirect();
-      else await bypassApi(info.menuItemId === 'vpn-link' ? '/api/exclude' : '/api/add', { host: h });
+      else {
+        const r = await bypassApi(info.menuItemId === 'vpn-link' ? '/api/exclude' : '/api/add', { host: h, verify: true });
+        if (r.undone) throw new Error(keptText([h]));
+      }
       listedAt = 0;
       if (tab) flash(tab.id, '✓', '#a0f923');
     } catch (e) {

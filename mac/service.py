@@ -257,6 +257,19 @@ def load_data():
     return ent, exc
 
 
+# Имена Google в обход не берём: их адреса общие с YouTube, а он напрямую не открывается.
+# Набор "YouTube и Google" в списке значит, что YouTube работает и без VPN.
+RE_GOOGLE = re.compile(r'(^|\.)(google(\.com?)?\.[a-z]{2,3}|gstatic\.com|googleapis\.com|googleusercontent\.com|ggpht\.com|googletagmanager\.com|google-analytics\.com|googleadservices\.com|googlesyndication\.com|doubleclick\.net|recaptcha\.net|youtube\.com|youtube-nocookie\.com|youtu\.be|ytimg\.com|googlevideo\.com)$')
+
+
+def lock_reason(h):
+    if RE_NET.match(h) or not RE_GOOGLE.search(h) or find_entry('set:youtube') or find_entry(h):
+        return None
+    if re.search('youtu|ytimg|googlevideo', h):
+        return 'YouTube напрямую не открывается, поэтому всегда идёт через VPN'
+    return 'Адреса Google общие с YouTube, а он напрямую не открывается. Поэтому Google остаётся в VPN'
+
+
 def save_data():
     tmp = DATA_FILE + '.tmp'
     with open(tmp, 'w', encoding='utf-8') as f:
@@ -498,7 +511,10 @@ def sync_routes():
     # адреса, к которым система уже подключалась через туннель, держат свои копии маршрута
     # (флаг W) - они точнее подсети, поэтому их убираем, иначе трафик так и идёт в VPN
     rs = RangeSet(wanted)
-    clones = [(p, None) for p, g, fl, i in rows if 'W' in fl and is_tunnel(i) and p.endswith('/32') and rs.has(p[:-3])]
+    clones = [(p, None) for p, g, fl, i in rows if 'W' in fl and is_tunnel(i) and p.endswith('/32') and rs.has(p[:-3])
+              # свой маршрут на этот адрес уже есть: копия рядом с ним ничему не мешает, а удаление по
+              # адресу сносит не её, а наш маршрут, и сайт до минуты уходил бы в VPN
+              and p not in have]
     route_bulk(RTM_DELETE, clones)
     add = [(p, gw['nextHop']) for p in wanted if p not in have]
     new = [p for p in wanted if p not in APPLIED]
@@ -553,6 +569,9 @@ def resolve_site(h):
 def add_target(target, extra_ips, note):
     if denied_host(target):
         raise ValueError('Адреса Claude/Anthropic в обход добавлять нельзя')
+    lock = lock_reason(target)
+    if lock:
+        raise ValueError(lock)
     is_net = bool(RE_NET.match(target))
     if is_net:
         ip_part = target.split('/')[0]
@@ -606,6 +625,42 @@ def add_target(target, extra_ips, note):
     return e
 
 
+def add_verified(target, extra_ips, note):
+    """Добавить и сразу проверить: не открывается напрямую, а через VPN открывается - возвращаем как было.
+    Так случайное нажатие не ломает то, что без VPN не работает. Не отвечает ни так, ни так - запись
+    остаётся: дело не в маршруте, решает пользователь. Возвращает запись или None, если вернули.
+    Проверка идёт без LOCK: остальные запросы её не ждут."""
+    is_set = target.startswith('set:')
+    add = lambda: add_set(target[4:]) if is_set else add_target(target, extra_ips, note)
+    with LOCK:
+        known = bool(find_entry(target)) or bool(RE_NET.match(target))
+        before = [dict(x, ips=list(x['ips'])) for x in EXCLUDE]
+        e = add()
+    if known:
+        return e
+    probe = SET_DEFS[target[4:]]['check'] if is_set else target
+    c = test_site(probe, 5)
+    # у набора сайт для проверки может держаться в VPN отдельно: тогда его ответ ничего не доказывает
+    if c['ok'] and not (is_set and not all(r['direct'] for r in c['routes'])):
+        return e
+    with LOCK:
+        if e in ENTRIES:
+            ENTRIES.remove(e)
+        for b in before:
+            x = find_exclude(b['target'])
+            if x:
+                x['ips'] = list(dict.fromkeys(x['ips'] + b['ips']))
+            else:
+                EXCLUDE.append(b)
+        save_data()
+        sync_routes()
+    if test_site(probe, 5)['ok']:
+        log('Напрямую не открывается, возвращено в VPN: %s' % target)
+        return None
+    with LOCK:
+        return add()
+
+
 def add_exclude(target, extra_ips, note=''):
     ips = []
     if RE_NET.match(target):
@@ -615,6 +670,9 @@ def add_exclude(target, extra_ips, note=''):
             raise ValueError('Слишком широкая подсеть: %s (можно от /16 до /32)' % target)
     else:
         ips = list(dict.fromkeys(x for x in resolve_site(target) + [i for i in (extra_ips or []) if i] if is_public(x)))
+        # поиск Google добавлен отдельными адресами: карты или почта его из обхода не выбивают
+        if RE_GOOGLE.search(target) and target not in ('google.com', 'www.google.com'):
+            ips = [x for x in ips if not find_entry(x)]
     x = find_exclude(target)
     if not RE_NET.match(target) and not ips and not x:
         raise ValueError('Не удалось узнать адрес %s' % target)
@@ -703,7 +761,7 @@ def route_kind(ip):
     return {'ip': ip, 'via': via, 'direct': bool(GW and via == GW['iface'])}
 
 
-def test_site(h):
+def test_site(h, timeout=8):
     ips = resolve(h)
     res = {'host': h, 'ok': False, 'status': None, 'ms': None, 'error': None,
            'routes': [route_kind(ip) for ip in ips[:4]]}
@@ -713,7 +771,17 @@ def test_site(h):
     t0 = time.time()
     conn = None
     try:
-        conn = http.client.HTTPSConnection(h, 443, timeout=8, context=ssl.create_default_context())
+        conn = http.client.HTTPSConnection(h, 443, timeout=timeout)
+        # только IPv4: обход и маршруты работают для него, а сама система могла бы пойти по IPv6
+        for i, ip in enumerate(ips[:2]):
+            try:
+                sock = socket.create_connection((ip, 443), timeout / min(2, len(ips)))
+                break
+            except OSError:
+                if i + 1 >= min(2, len(ips)):
+                    raise
+        sock.settimeout(timeout)
+        conn.sock = ssl.create_default_context().wrap_socket(sock, server_hostname=h)
         conn.request('GET', '/', headers={'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131 Safari/537.36'})
         res['status'] = conn.getresponse().status
         res['ok'] = True
@@ -746,7 +814,7 @@ def host_status(h, seen_ip):
     only6 = (not ips) and only_ipv6(h)
     x = find_exclude(h) or (find_exclude_site(h) if not e and not covered else None)
     return {'host': h, 'listed': bool(e), 'covered': covered, 'denied': denied_host(h), 'entry': e, 'ips': ips,
-            'excluded': bool(x), 'excludedAs': x['target'] if x else None, 'ip': ip, 'geo': get_geo(ip), 'direct': bool(ip and rs.has(ip)),
+            'locked': lock_reason(h), 'excluded': bool(x), 'excludedAs': x['target'] if x else None, 'ip': ip, 'geo': get_geo(ip), 'direct': bool(ip and rs.has(ip)),
             'inSet': covering_set(ip), 'ipv6only': bool(only6)}
 
 
@@ -1133,6 +1201,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 b = self.body()
                 raw = str(b.get('host') or '')
                 m = re.match(r'^set:([a-z]+)$', raw)
+                if b.get('verify') and path == '/api/add':
+                    t = raw if m else host_name(raw)
+                    if not t:
+                        return self.json(400, {'error': 'Неверный адрес'})
+                    with LOCK:
+                        if b.get('soft') and (find_exclude_site(t) or denied_host(t) or lock_reason(t)):
+                            return self.json(200, {'skipped': True})
+                    e = add_verified(t, [i for i in (b.get('ips') or []) if isinstance(i, str)], str(b.get('note') or ''))
+                    with LOCK:
+                        if not e:
+                            return self.json(200, {'undone': True, 'host': t, 'list': snapshot()})
+                        if m:
+                            e = {'target': e['target'], 'ips': [], 'count': len(entry_prefixes(e))}
+                        return self.json(200, {'entry': e, 'list': snapshot()})
                 with LOCK:
                     if m:
                         if path == '/api/remove':
@@ -1148,7 +1230,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         return self.json(200, snapshot())
                     if b.get('learn'):
                         return self.json(200, {'learned': add_learned(t, [i for i in (b.get('ips') or []) if is_ipv4(i)], False)})
-                    if b.get('soft') and (find_exclude_site(t) or denied_host(t)):
+                    if b.get('soft') and (find_exclude_site(t) or denied_host(t) or lock_reason(t)):
                         return self.json(200, {'skipped': True})
                     e = add_target(t, [i for i in (b.get('ips') or []) if isinstance(i, str)], str(b.get('note') or ''))
                     return self.json(200, {'entry': e, 'list': snapshot()})
