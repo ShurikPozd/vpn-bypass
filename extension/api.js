@@ -80,53 +80,44 @@ async function sendToVpn(state, host, ips) {
   return r.exclude;
 }
 
-// ---------- поиск Google: российский или через VPN ----------
-// Российский - www.google.com: его адреса в обходе. Через VPN - та же страница на ipv4.google.com:
-// её адреса общие с другими службами Google и в обход не попадают, вход в аккаунт сохраняется.
-// Одного VPN мало: страну выдачи Google берёт из аккаунта, поэтому её называет ещё и параметр gl.
-const SEARCH_RU = 'www.google.com';
-const SEARCH_VPN = 'ipv4.google.com';
-const SEARCH_COUNTRY = 'us';
+// ---------- поиск Google: российский или как в США ----------
+// Поиск всегда идёт через VPN, меняется только страна выдачи - параметр gl. Мимо VPN его пускать
+// нельзя: страница YouTube сама ходит на www.google.com, и по этому же соединению (HTTP/3) Chrome шлёт
+// запросы YouTube. Тот видит российский адрес и отдаёт видео с серверов, которые не грузятся.
+const SEARCH_HOST = 'www.google.com';
+const SEARCH_OLD = 'ipv4.google.com';   // сюда вёл переключатель до 1.8.9, такие вкладки ещё могут быть открыты
+const SEARCH_HOME = 'ru';
+const SEARCH_ABROAD = 'us';
 const SEARCH_KEEP = ['q', 'udm', 'tbm', 'tbs', 'hl', 'lr', 'safe'];
 
 function isSearchPage(url) {
   try {
     const u = new URL(url);
-    return (u.hostname === SEARCH_RU || u.hostname === SEARCH_VPN) && ['/', '/search', '/webhp', '/imghp'].includes(u.pathname);
+    return (u.hostname === SEARCH_HOST || u.hostname === SEARCH_OLD) && ['/', '/search', '/webhp', '/imghp'].includes(u.pathname);
   } catch {
     return false;
   }
 }
 // тот же запрос в другом поиске; служебные параметры прежней страницы не переносим
-function searchLink(url, toVpn) {
+function searchLink(url, abroad) {
   const from = new URL(url);
-  const to = new URL('https://' + (toVpn ? SEARCH_VPN : SEARCH_RU) + from.pathname);
+  const to = new URL('https://' + SEARCH_HOST + from.pathname);
   for (const k of SEARCH_KEEP) if (from.searchParams.has(k)) to.searchParams.set(k, from.searchParams.get(k));
-  if (toVpn) to.searchParams.set('gl', SEARCH_COUNTRY);
+  to.searchParams.set('gl', abroad ? SEARCH_ABROAD : SEARCH_HOME);
   return to.href;
 }
-// Поиск в обход - только отдельными IP. По имени www.google.com помощник и learnSubdomain
-// собрали бы адреса всех служб Google, общие с YouTube, а он напрямую не работает.
-async function addSearchDirect() {
-  const status = (h) => bypassApi('/api/status?host=' + h);
-  let s = await status(SEARCH_RU);
-  if (s.excluded && /^(www\.)?google\.com$/.test(s.excludedAs)) {
-    await bypassApi('/api/remove', { host: s.excludedAs });
-    s = await status(SEARCH_RU);
-  }
-  if (s.covered) return;
-  if (!(s.ips || []).length) throw new Error('Не удалось узнать адреса поиска Google');
-  // добавляем только те адреса, что ещё идут через VPN: каждое добавление на Mac - около секунды
-  const cov = await bypassApi('/api/covered?ips=' + encodeURIComponent(s.ips.join(',')));
-  const youtube = (await status('www.youtube.com')).ips || [];
-  const shared = s.ips.some((ip) => !cov[ip] && youtube.includes(ip));
-  for (const ip of s.ips) if (!cov[ip] && !youtube.includes(ip)) await bypassApi('/api/add', { host: ip, note: 'Поиск Google' });
-  if (shared) throw new Error('У поиска сейчас общий адрес с YouTube, мимо VPN его не пустить');
-  if (!(await status(SEARCH_RU)).covered) throw new Error('Поиск пока идёт через VPN. Попробуйте ещё раз.');
+function isAbroad(url) {
+  return new URL(url).searchParams.get('gl') === SEARCH_ABROAD;
 }
-async function openSearch(tab, toVpn) {
-  if (!toVpn) await addSearchDirect();
-  await chrome.tabs.update(tab.id, { url: searchLink(tab.pendingUrl || tab.url, toVpn) });
+async function openSearch(tab, abroad) {
+  await chrome.tabs.update(tab.id, { url: searchLink(tab.pendingUrl || tab.url, abroad) });
+}
+// До 1.8.9 адреса поиска Google добавлялись в обход - возвращаем их в VPN
+const SEARCH_NOTE = /^Поиск Google( \(YouTube на других адресах\))?$/;
+async function dropSearchDirect(entries) {
+  for (const e of entries || []) {
+    if (/^\d+\.\d+\.\d+\.\d+$/.test(e.target) && SEARCH_NOTE.test(e.note || '')) await bypassApi('/api/remove', { host: e.target });
+  }
 }
 
 const keptText = (names) => 'Без VPN не ' + (names.length > 1 ? 'открываются' : 'открывается') + ': ' + names.join(', ') + '. Оставлено через VPN.';

@@ -149,32 +149,30 @@ async function refresh() {
     $('mainErr').title = main.error || '';
   }
 
-  if (isSearchPage(pageUrl())) showSearch(status.covered && host !== SEARCH_VPN);
+  if (isSearchPage(pageUrl())) showSearch();
   else renderOthers(status.covered);
 }
 
 const pageUrl = () => (tab && (tab.pendingUrl || tab.url)) || '';
 // Страница поиска Google: вместо кнопки обхода переключатель. Другие домены страницы не предлагаем:
 // они общие с YouTube.
-function showSearch(direct) {
+function showSearch() {
   setHost($('host'), 'Поиск Google');
   $('acts').hidden = true;
   $('others').hidden = true;
   $('search').hidden = false;
-  paintSearch(direct, false);
-  const abroad = new URL(pageUrl()).searchParams.get('gl') === SEARCH_COUNTRY;
-  $('setNote').textContent = abroad ? 'Результаты как в США' : 'Результаты для России';
-  $('setNote').hidden = !abroad && !direct;
+  paintSearch(isAbroad(pageUrl()), false);
+  $('setNote').hidden = true;   // страну видно по нажатой половине
   // страна сервера Google рядом со страной выдачи только путает
   $('where').hidden = true;
 }
-function paintSearch(direct, busy) {
+function paintSearch(abroad, busy) {
   $('search').classList.toggle('busy', busy);
-  for (const [id, on, cls] of [['searchRu', direct, 'primary'], ['searchVpn', !direct, 'vpn']]) {
+  for (const [id, on] of [['searchRu', !abroad], ['searchUs', abroad]]) {
     const b = $(id);
-    b.className = on ? 'btn ' + cls : 'btn';
+    b.className = on ? 'btn vpn' : 'btn';
     b.setAttribute('aria-pressed', String(on));
-    b.onclick = on || busy ? null : () => switchSearch(id === 'searchVpn');
+    b.onclick = on || busy ? null : () => switchSearch(id === 'searchUs');
   }
 }
 // страница открылась (или прошло 15 секунд: дальше ждать нет смысла)
@@ -187,18 +185,16 @@ function pageLoaded(tabId) {
   });
 }
 // Нажатая половина закрашивается сразу, окошко остаётся открытым и после загрузки показывает,
-// как поиск идёт на самом деле.
-async function switchSearch(toVpn) {
+// какая выдача открылась на самом деле.
+async function switchSearch(abroad) {
   setResult('');
-  paintSearch(!toVpn, true);
+  paintSearch(abroad, true);
   $('pill').className = 'pill wait';
   $('pill').textContent = 'Переключаю...';
-  $('setNote').textContent = toVpn ? 'Результаты как в США' : 'Результаты для России';
-  $('setNote').hidden = false;   // строка на месте - кнопки не прыгают
   let error = '';
   try {
     const loaded = pageLoaded(tab.id);
-    await openSearch(tab, toVpn);
+    await openSearch(tab, abroad);
     await loaded;
     tab = await chrome.tabs.get(tab.id);
     host = hostOf(tab.pendingUrl) || hostOf(tab.url) || host;
@@ -219,11 +215,8 @@ async function addOthers(items, btns) {
   let error = '';
   for (const h of items) {
     try {
-      if (h.name === SEARCH_RU) await addSearchDirect();
-      else {
-        const r = await bypassApi('/api/add', { host: h.name, ips: h.ips, note: withNote(host), verify: true });
-        if (r.undone) { kept.push(h.name); continue; }
-      }
+      const r = await bypassApi('/api/add', { host: h.name, ips: h.ips, note: withNote(host), verify: true });
+      if (r.undone) { kept.push(h.name); continue; }
       await chrome.runtime.sendMessage({ type: 'forget', tabId: tab.id, host: h.name });
       tabState.hosts[h.name].fail = 0;
       done.push(h.name);
