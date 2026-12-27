@@ -2,7 +2,7 @@
 name: install
 on:
   push:
-    paths: ['get.ps1', 'install.ps1', 'uninstall.ps1', 'service.ps1', 'mac/**', 'ui/**', '.github/workflows/install.yml']
+    paths: ['get.ps1', 'install.ps1', 'uninstall.ps1', 'service.ps1', 'mac/**', 'ui/**', 'tests/**', '.github/workflows/install.yml']
   workflow_dispatch:
 concurrency:
   group: install-${{ github.ref }}
@@ -49,6 +49,11 @@ jobs:
           curl -fsSL "$RAW/mac/get.sh" | bash
           bash "$D/mac/bypass.sh" list | tee out.txt
           grep example.com out.txt && grep set:rugeo out.txt
+      - name: Адрес Google мимо VPN не добавить
+        run: |
+          curl -s -m 60 -H 'X-Bypass: 1' -H 'Content-Type: application/json' -d '{"host":"142.251.150.119"}' http://127.0.0.1:47800/api/add | tee add.txt
+          if grep -q '"entry"' add.txt; then exit 1; fi
+          if curl -s -m 60 -H 'X-Bypass: 1' http://127.0.0.1:47800/api/list | grep -q 142.251.150.119; then exit 1; fi
       - name: Удалить
         run: |
           sudo bash "/Library/Application Support/vpn-bypass/mac/uninstall.sh"
@@ -57,6 +62,13 @@ jobs:
       - name: Журнал
         if: failure()
         run: sudo tail -n 40 "/Library/Application Support/vpn-bypass/"*.log "/Library/Application Support/vpn-bypass/mac/"*.log
+  # оба помощника на пробных списках: ни одним способом Google (а с ним YouTube) не уходит мимо VPN
+  google:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: node tests/google.mjs
   windows:
     runs-on: windows-latest
     timeout-minutes: 15

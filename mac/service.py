@@ -262,8 +262,47 @@ def load_data():
 RE_GOOGLE = re.compile(r'(^|\.)(google(\.com?)?\.[a-z]{2,3}|gstatic\.com|googleapis\.com|googleusercontent\.com|ggpht\.com|googletagmanager\.com|google-analytics\.com|googleadservices\.com|googlesyndication\.com|doubleclick\.net|recaptcha\.net|youtube\.com|youtube-nocookie\.com|youtu\.be|ytimg\.com|googlevideo\.com)$')
 
 
+# Сети Google - тот же список, что $GoogleNets в service.ps1 (goog.json без Google Cloud): поиск, YouTube и серверы видео. В обход они не попадают ни именем,
+# ни адресом, ни подсетью, ни через чужой сайт или набор. Одного адреса поиска хватает, чтобы сломать YouTube:
+# Chrome шлёт его запросы по соединению с www.google.com, YouTube видит российский адрес, и видео не грузятся.
+GOOGLE_NETS = [
+    '64.15.112.0/20', '64.233.160.0/19', '66.102.0.0/20', '66.249.64.0/19', '70.32.128.0/19', '72.14.192.0/18',
+    '74.125.0.0/16', '104.237.160.0/19', '108.170.192.0/18', '108.177.0.0/17', '142.250.0.0/15', '172.217.0.0/16',
+    '172.253.0.0/16', '173.194.0.0/16', '192.178.0.0/15', '207.223.160.0/20', '208.65.152.0/22', '208.68.108.0/22',
+    '208.81.188.0/22', '208.117.224.0/19', '209.85.128.0/17', '216.58.192.0/19', '216.73.80.0/20', '216.239.32.0/19',
+    '216.252.220.0/22']
+GOOGLE_IDX = RangeSet(GOOGLE_NETS)
+
+
+def google_locked():
+    return not find_entry('set:youtube')
+
+
+def google_net(t):
+    # адрес или подсеть лежит в сетях Google или захватывает их
+    r = cidr_range(t if '/' in t else t + '/32')
+    return bool(r) and GOOGLE_IDX.overlaps(*r)
+
+
+def drop_google_entries():
+    # адреса Google, которые остались в списке от прошлых версий
+    if not google_locked():
+        return
+    old = [e for e in ENTRIES if RE_NET.match(e['target']) and GOOGLE_IDX.covers(e['target'] if '/' in e['target'] else e['target'] + '/32')]
+    if not old:
+        return
+    for e in old:
+        ENTRIES.remove(e)
+    save_data()
+    log('Адреса Google возвращены в VPN, иначе не грузится YouTube: %s' % ', '.join(e['target'] for e in old))
+
+
 def lock_reason(h):
-    if RE_NET.match(h) or not RE_GOOGLE.search(h) or find_entry('set:youtube') or find_entry(h):
+    if RE_NET.match(h):
+        if google_locked() and google_net(h):
+            return 'Это адрес Google: если пустить его мимо VPN, не загрузятся видео на YouTube. Поэтому он остаётся в VPN'
+        return None
+    if not RE_GOOGLE.search(h) or find_entry('set:youtube') or find_entry(h):
         return None
     if re.search('youtu|ytimg|googlevideo', h):
         return 'YouTube напрямую не открывается, поэтому всегда идёт через VPN'
@@ -331,7 +370,7 @@ def excluded_prefixes():
 
 
 def wanted_prefixes():
-    ex, deny = excluded_prefixes(), RangeSet(DENY_IPS)
+    ex, deny = excluded_prefixes() + (GOOGLE_NETS if google_locked() else []), RangeSet(DENY_IPS)
     exs = RangeSet(ex)
     keep, hit = {}, []
     for e in ENTRIES:
@@ -344,7 +383,7 @@ def wanted_prefixes():
                 hit.append(p)
             else:
                 keep[p] = 1
-    # сайты "всегда через VPN" вырезаем даже из подсетей и наборов
+    # сайты "всегда через VPN" и Google вырезаем даже из подсетей и наборов
     if hit:
         keep.update(dict.fromkeys(subtract(hit, ex)))
     return [p for p in keep if not deny.overlaps(*cidr_range(p))]
@@ -594,6 +633,13 @@ def add_target(target, extra_ips, note):
         found = resolve_site(target)
         ips = found + [x for x in (extra_ips or []) if x]
         ips = list(dict.fromkeys(x for x in ips if is_public(x) and x not in DENY_IPS and x not in SHARED_IPS))
+        if google_locked():
+            own = [x for x in ips if not GOOGLE_IDX.has(x)]
+            if ips and not own and not e['ips']:
+                if is_new:
+                    ENTRIES.remove(e)
+                raise ValueError('Сайт %s стоит на адресах Google, а они общие с YouTube. Поэтому он остаётся в VPN' % target)
+            ips = own
         if not ips and not e['ips'] and any(x in SHARED_IPS for x in found):
             if is_new:
                 ENTRIES.remove(e)
@@ -702,7 +748,7 @@ def add_learned(target, new_ips, to_vpn):
     if not x or RE_NET.match(target):
         return False
     new = [ip for ip in dict.fromkeys(new_ips) if is_public(ip) and ip not in x['ips']
-           and (to_vpn or (ip not in DENY_IPS and ip not in SHARED_IPS))
+           and (to_vpn or (ip not in DENY_IPS and ip not in SHARED_IPS and not (google_locked() and GOOGLE_IDX.has(ip))))
            # Chrome шлёт запросы YouTube и по открытому соединению поиска Google: адрес, который
            # добавлен в обход явно, из-за этого в VPN не возвращаем
            and not (to_vpn and find_entry(ip))]
@@ -728,6 +774,8 @@ def remove_target(target):
         return
     ENTRIES.remove(e)
     save_data()
+    if target == 'set:youtube':
+        drop_google_entries()
     sync_routes()
     log('Убрано: %s' % target)
 
@@ -738,7 +786,8 @@ def update_all_hosts():
         if RE_NET.match(e['target']) or e['target'].startswith('set:'):
             continue
         new = [ip for ip in resolve(e['target'])
-               if is_public(ip) and ip not in e['ips'] and ip not in DENY_IPS and ip not in SHARED_IPS]
+               if is_public(ip) and ip not in e['ips'] and ip not in DENY_IPS and ip not in SHARED_IPS
+               and not (google_locked() and GOOGLE_IDX.has(ip))]
         if new:
             e['ips'] = list(dict.fromkeys(e['ips'] + new))[-MAX_IPS:]
             changed = True
@@ -1336,6 +1385,7 @@ def main():
     t1 = time.time()
     update_deny_ips()
     with LOCK:
+        drop_google_entries()
         sync_routes()
     log('Запуск: база стран %d диапазонов %d мс, маршруты (%d) %d мс'
         % (len(GEO['codes']), (t1 - t0) * 1000, len(APPLIED), (time.time() - t1) * 1000))

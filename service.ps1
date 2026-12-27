@@ -171,8 +171,41 @@ function Find-ExcludeSite([string]$h) {
 # Имена Google в обход не берём: их адреса общие с YouTube, а он напрямую не открывается.
 # Набор "YouTube и Google" в списке значит, что YouTube работает и без VPN (например, с zapret).
 $GoogleRe = '(^|\.)(google(\.com?)?\.[a-z]{2,3}|gstatic\.com|googleapis\.com|googleusercontent\.com|ggpht\.com|googletagmanager\.com|google-analytics\.com|googleadservices\.com|googlesyndication\.com|doubleclick\.net|recaptcha\.net|youtube\.com|youtube-nocookie\.com|youtu\.be|ytimg\.com|googlevideo\.com)$'
+# Сети Google (goog.json без Google Cloud): поиск, YouTube и серверы видео. В обход они не попадают ни именем,
+# ни адресом, ни подсетью, ни через чужой сайт или набор. Одного адреса поиска хватает, чтобы сломать YouTube:
+# Chrome шлёт его запросы по соединению с www.google.com, YouTube видит российский адрес, и видео не грузятся.
+$GoogleNets = @('64.15.112.0/20', '64.233.160.0/19', '66.102.0.0/20', '66.249.64.0/19', '70.32.128.0/19', '72.14.192.0/18',
+               '74.125.0.0/16', '104.237.160.0/19', '108.170.192.0/18', '108.177.0.0/17', '142.250.0.0/15', '172.217.0.0/16',
+               '172.253.0.0/16', '173.194.0.0/16', '192.178.0.0/15', '207.223.160.0/20', '208.65.152.0/22', '208.68.108.0/22',
+               '208.81.188.0/22', '208.117.224.0/19', '209.85.128.0/17', '216.58.192.0/19', '216.73.80.0/20', '216.239.32.0/19',
+               '216.252.220.0/22')
+$script:GoogleIdx = $null
+function Test-GoogleIp([string]$ip) {
+    if (-not $script:GoogleIdx) { $script:GoogleIdx = New-Object VbRanges (,[string[]]$GoogleNets) }
+    return $script:GoogleIdx.Has($ip)
+}
+# подсеть лежит в сетях Google или захватывает их
+function Test-GoogleNet([string]$t) {
+    if (Test-GoogleIp $t) { return $true }
+    foreach ($g in $GoogleNets) { if (Test-InPrefix $g.Split('/')[0] $t) { return $true } }
+    return $false
+}
+function Test-GoogleLocked { return -not (Find-Entry 'set:youtube') }
+# адреса Google, которые остались в списке от прошлых версий
+function Remove-GoogleEntries {
+    if (-not (Test-GoogleLocked)) { return }
+    $old = @($script:Entries | Where-Object { (Test-IsNet $_.target) -and (Test-GoogleIp $_.target) })
+    if (-not $old.Count) { return }
+    foreach ($e in $old) { $script:Entries.Remove($e) }
+    Save-Data
+    Write-Log "Адреса Google возвращены в VPN, иначе не грузится YouTube: $(@($old | ForEach-Object { $_.target }) -join ', ')"
+}
 function Get-LockReason([string]$h) {
-    if ((Test-IsNet $h) -or $h -notmatch $GoogleRe -or (Find-Entry 'set:youtube') -or (Find-Entry $h)) { return $null }
+    if (Test-IsNet $h) {
+        if ((Test-GoogleLocked) -and (Test-GoogleNet $h)) { return 'Это адрес Google: если пустить его мимо VPN, не загрузятся видео на YouTube. Поэтому он остаётся в VPN' }
+        return $null
+    }
+    if ($h -notmatch $GoogleRe -or (Find-Entry 'set:youtube') -or (Find-Entry $h)) { return $null }
     if ($h -match 'youtu|ytimg|googlevideo') { return 'YouTube напрямую не открывается, поэтому всегда идёт через VPN' }
     return 'Адреса Google общие с YouTube, а он напрямую не открывается. Поэтому Google остаётся в VPN'
 }
@@ -195,8 +228,10 @@ function Get-EntryPrefixes($e) {
 function Get-WantedPrefixes {
     $all = New-Object 'System.Collections.Generic.List[string]'
     foreach ($e in $script:Entries) { foreach ($p in @(Get-EntryPrefixes $e)) { if ($p) { $all.Add([string]$p) } } }
-    # сайты "всегда через VPN" вырезаем даже из подсетей и наборов; подсети с адресами Claude не берём вообще
-    return [VbNet]::Wanted($all.ToArray(), [string[]]@(Get-ExcludedPrefixes), [string[]]@($script:DenyIps))
+    $cut = @(Get-ExcludedPrefixes)
+    if (Test-GoogleLocked) { $cut += $GoogleNets }
+    # сайты "всегда через VPN" и Google вырезаем даже из подсетей и наборов; подсети с адресами Claude не берём вообще
+    return [VbNet]::Wanted($all.ToArray(), [string[]]$cut, [string[]]@($script:DenyIps))
 }
 
 # ---------- routes ----------
@@ -373,6 +408,14 @@ function Add-Target([string]$target, [string[]]$extraIps, [string]$note) {
         $found = @(Resolve-Site $target)
         $ips = @($found) + @($extraIps | Where-Object { $_ })
         $ips = @($ips | Where-Object { (Test-PublicIp $_) -and ($script:DenyIps -notcontains $_) -and ($SharedIps -notcontains $_) } | Select-Object -Unique)
+        if (Test-GoogleLocked) {
+            $own = @($ips | Where-Object { -not (Test-GoogleIp $_) })
+            if ($ips.Count -and -not $own.Count -and -not $e.ips.Count) {
+                if ($isNew) { $script:Entries.Remove($e) }
+                throw "Сайт $target стоит на адресах Google, а они общие с YouTube. Поэтому он остаётся в VPN"
+            }
+            $ips = $own
+        }
         if (-not $ips.Count -and -not $e.ips.Count -and @($found | Where-Object { $SharedIps -contains $_ }).Count) {
             if ($isNew) { $script:Entries.Remove($e) }
             throw "У $target только общие адреса Cloudflare: с ними мимо VPN пошли бы тысячи чужих сайтов"
@@ -468,7 +511,7 @@ function Add-Learned([string]$target, [string[]]$newIps, [bool]$toVpn) {
     $x = if ($toVpn) { Find-Exclude $target } else { Find-Entry $target }
     if (-not $x -or $target -like 'set:*' -or (Test-IsNet $target)) { return $false }
     $new = @($newIps | Where-Object { $_ -and (Test-PublicIp $_) -and ($x.ips -notcontains $_) -and
-        ($toVpn -or (($script:DenyIps -notcontains $_) -and ($SharedIps -notcontains $_))) -and
+        ($toVpn -or (($script:DenyIps -notcontains $_) -and ($SharedIps -notcontains $_) -and -not ((Test-GoogleLocked) -and (Test-GoogleIp $_)))) -and
         # Chrome шлёт запросы YouTube и по открытому соединению поиска Google: адрес, который
         # добавлен в обход явно, из-за этого в VPN не возвращаем
         -not ($toVpn -and (Find-Entry $_)) } | Select-Object -Unique)
@@ -496,6 +539,7 @@ function Remove-Target([string]$target) {
     }
     $script:Entries.Remove($e)
     Save-Data
+    if ($target -eq 'set:youtube') { Remove-GoogleEntries }
     Sync-Routes
     Write-Log "Убрано: $target"
 }
@@ -503,7 +547,7 @@ function Update-AllHosts {
     $changed = $false
     foreach ($e in @($script:Entries)) {
         if ($e.target -like 'set:*' -or $e.target -match '^\d{1,3}(\.\d{1,3}){3}(/\d{1,2})?$') { continue }
-        $new = @(Resolve-Host $e.target | Where-Object { (Test-PublicIp $_) -and ($e.ips -notcontains $_) -and ($script:DenyIps -notcontains $_) -and ($SharedIps -notcontains $_) })
+        $new = @(Resolve-Host $e.target | Where-Object { (Test-PublicIp $_) -and ($e.ips -notcontains $_) -and ($script:DenyIps -notcontains $_) -and ($SharedIps -notcontains $_) -and -not ((Test-GoogleLocked) -and (Test-GoogleIp $_)) })
         if ($new.Count) {
             $e.ips = Join-Ips $e.ips $new; $changed = $true
             Write-Log "Новые адреса $($e.target): $($new -join ', ')"
@@ -1301,6 +1345,7 @@ if (Test-Path $GeoFile) {
 }
 $tGeo = $sw.ElapsedMilliseconds
 Update-DenyIps
+Remove-GoogleEntries
 $tDeny = $sw.ElapsedMilliseconds - $tGeo
 Sync-Routes
 Write-Log "Запуск: база стран $([VbGeo]::Count) диапазонов $tGeo мс, адреса Claude $tDeny мс, маршруты ($($script:Applied.Count)) $($sw.ElapsedMilliseconds - $tGeo - $tDeny) мс"
