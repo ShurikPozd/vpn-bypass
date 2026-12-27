@@ -44,10 +44,17 @@ function failingHosts(t) {
 
 function updateBadge(tabId) {
   const t = tabs[tabId];
+  if (t && t.auto && t.auto.length) { setBadge(tabId, '✓', '#a0f923'); return; }   // до обновления страницы
   const n = t ? failingHosts(t).length : 0;
   chrome.action.setBadgeBackgroundColor({ tabId, color: '#d9822b' }).catch(() => {});
   if (chrome.action.setBadgeTextColor) chrome.action.setBadgeTextColor({ tabId, color: '#ffffff' }).catch(() => {});
   chrome.action.setBadgeText({ tabId, text: n ? String(n) : '' }).catch(() => {});
+}
+
+function setBadge(tabId, text, color) {
+  chrome.action.setBadgeBackgroundColor({ tabId, color }).catch(() => {});
+  if (chrome.action.setBadgeTextColor) chrome.action.setBadgeTextColor({ tabId, color: color === '#a0f923' ? '#14210b' : '#ffffff' }).catch(() => {});
+  chrome.action.setBadgeText({ tabId, text }).catch(() => {});
 }
 
 function note(details, ok, error) {
@@ -133,7 +140,9 @@ chrome.webRequest.onErrorOccurred.addListener((d) => {
   learnSubdomain(d.url, d.ip);
   if (!NET_ERRORS.has(d.error)) return;
   ready.then(() => note(d, false, d.error.replace('net::', '')));
-  if (d.type === 'main_frame' && d.tabId >= 0) autoAdd(d.tabId, d.url, d.ip);
+  if (d.tabId < 0) return;
+  if (d.type === 'main_frame') autoAdd(d.tabId, d.url, d.ip);
+  else autoAddPart(d.tabId, d.url);
 }, FILTER);
 
 // ---------- российский сайт не открылся через VPN - добавляем сам ----------
@@ -173,6 +182,43 @@ async function autoAdd(tabId, url, ip) {
     }
   } catch {
     // помощник не запущен или сайт не добавить - страница просто остаётся с ошибкой
+  } finally {
+    autoBusy.delete(host);
+  }
+}
+
+// ---------- сайт мимо VPN, а его картинки через VPN не грузятся - добавляем их сами ----------
+// Только собственные домены сайта (cdn.lemanapro.ru у lemanapro.ru). Помощник проверяет домен напрямую:
+// не отвечает - возвращает как было. Страницу не перезагружаем: на ней могли уже что-то заполнить.
+async function autoAddPart(tabId, url) {
+  await ready;
+  const t = tabs[tabId];
+  const host = hostOf(url);
+  const main = t && t.main;
+  if (!host || !main || host === main || autoBusy.has(host) || /^\d+\.\d+\.\d+\.\d+$/.test(host)) return;
+  if (NEVER_HOSTS.test(host) || KEEP_IN_VPN.test(host) || !sameBrand(host, main)) return;
+  autoBusy.add(host);
+  try {
+    const { autoTried = {} } = await chrome.storage.local.get('autoTried');
+    if (Date.now() - (autoTried[host] || 0) < 3600e3) return;
+    const status = (h) => bypassApi('/api/status?host=' + encodeURIComponent(h));
+    if (!(await status(main)).covered) return;
+    const s = await status(host);
+    if (s.listed || s.covered || s.excluded || s.denied || s.locked || s.ipv6only) return;
+    const { autoTried: fresh = {} } = await chrome.storage.local.get('autoTried');
+    fresh[host] = Date.now();
+    await chrome.storage.local.set({ autoTried: fresh });
+    const ips = t.hosts[host] ? t.hosts[host].ips : [];
+    const r = await bypassApi('/api/add', { host, ips, note: withNote(main), soft: true, verify: true });
+    if (r.undone || r.skipped) return;
+    listedAt = 0;
+    if (tabs[tabId] !== t) return;   // страницу уже сменили
+    (t.auto || (t.auto = [])).push(host);
+    if (t.hosts[host]) t.hosts[host].fail = 0;
+    save();
+    updateBadge(tabId);
+  } catch {
+    // помощник не запущен - домен останется в окошке, его можно добавить кнопкой
   } finally {
     autoBusy.delete(host);
   }

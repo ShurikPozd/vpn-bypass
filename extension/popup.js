@@ -248,9 +248,9 @@ async function renderOthers(mainCovered) {
     setHost(name, h.name);
     const why = document.createElement('div');
     why.className = 'why';
-    why.textContent = h.failing ? errText(h.error) : 'через VPN';
-    if (h.failing) why.title = h.error || '';
-    if (!h.failing) why.className = 'why muted';
+    why.textContent = h.failing ? errText(h.error) : h.fail ? 'загружается не всё' : 'загружается';
+    if (h.fail) why.title = h.error || '';
+    if (!h.fail) why.className = 'why muted';
     text.append(name, why);
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -346,6 +346,7 @@ async function init() {
   try {
     await refresh();
     if (r && r.lastError) setResult(r.lastError, 'bad');
+    else if (tabState && tabState.auto && tabState.auto.length) setResult('Не загружалось через VPN и добавлено само: ' + tabState.auto.join(', ') + '. Обновите страницу.', 'ok', true);
   } catch (e) {
     show('site');
     setHost($('host'), host);
